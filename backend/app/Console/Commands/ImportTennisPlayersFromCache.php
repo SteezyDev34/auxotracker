@@ -250,6 +250,20 @@ class ImportTennisPlayersFromCache extends Command
             }
         }
 
+        // Place de tableau pas encore déterminée (vainqueur d'un tour/d'une
+        // qualification précédente pas encore joué) : Sofascore représente ça
+        // par un faux "joueur" nommé littéralement "R32P21" (round/position)
+        // avec disabled=true, pas par un champ homeTeam/awayTeam absent — rien
+        // à analyser tant que le vrai joueur n'est pas connu (pas d'historique,
+        // pas de classement). Ignoré ici plutôt que laissé polluer la base avec
+        // une fausse Team et un match sans substance (demandé le 2026-11-04).
+        foreach ([$homeTeam, $awayTeam] as $team) {
+            if (!empty($team['disabled'])) {
+                $this->stats['matches_skipped']++;
+                return;
+            }
+        }
+
         if (empty($startTs)) {
             $this->line("   [match] Pas de startTimestamp pour event_id={$eventId} — ignoré");
             Log::warning('match_persist_skip_no_timestamp', ['event_id' => $eventId]);

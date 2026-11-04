@@ -875,6 +875,19 @@ class ImportTennisPlayers extends Command
                 }
             }
 
+            // Place de tableau pas encore déterminée (Sofascore représente ça
+            // par un faux "joueur" du type "R32P21" avec disabled=true) — même
+            // principe que le filtre double ci-dessus : pas de fichier event
+            // écrit ici (donc pas de match créé en Phase 2), et on évite de
+            // gaspiller un appel de mise en cache joueur pour un ID qui n'existe
+            // pas vraiment (demandé le 2026-11-04, cf. garde-fou identique côté
+            // ImportTennisPlayersFromCache::processMatchFromCache).
+            foreach ([$homeTeam, $awayTeam] as $team) {
+                if (!empty($team['disabled'])) {
+                    return;
+                }
+            }
+
             // Détecter si c'est une compétition en double
             $isDoubles = $this->isDoublesCompetition($event);
 
