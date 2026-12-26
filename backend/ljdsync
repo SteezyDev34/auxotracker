@@ -1,0 +1,221 @@
+#!/usr/bin/env bash
+# Shell Boilerplate # @see https://github.com/yvoronoy/shell-boilerplate
+
+set -o errexit
+set -o pipefail
+set -o nounset
+
+VERSION=1.0.0
+SCRIPT_NAME=$(basename "${0}");
+DEFAULT_ACTION=run
+CONF=".dploycnf"
+CONNECT=false
+INIT=false
+CPLT=""
+ADDGITVERSION=true
+
+################################################################################
+# Core Functions
+################################################################################
+
+# Dispatch action
+dispatch()
+{
+  local _actionName=$1
+  printf "%sAction" "${_actionName}"
+}
+
+# Process Options
+processOptions()
+{
+  while [[ $# -gt 0 ]]
+  do
+    key="$1"
+    case $key in
+      --help)
+        $(dispatch "help");
+        exit 1;
+      ;;
+      -d|--dry|--dry-run)
+        CPLT="${CPLT} --dry-run";
+        ADDGITVERSION=false
+      ;;
+      -i|--init)
+        say @magenta "Le fichier d'exclusion sera ignoré"
+        myprompt @magenta "Pressez une touche pour continuer ou [cmd] + [c] pour annuler"
+        INIT=true
+      ;;
+      -p|--progress)
+        CPLT="${CPLT} --progress";
+      ;;
+      -c|--connect)
+        CONNECT=true
+      ;;
+      *)
+        echo "Invalid argument $key";
+        exit 1;
+      ;;
+    esac
+  shift
+  done
+}
+
+say() {
+ echo "$@" | sed \
+         -e "s/\(\(@\(red\|green\|yellow\|blue\|magenta\|cyan\|white\|reset\|b\|u\)\)\+\)[[]\{2\}\(.*\)[]]\{2\}/\1\4@reset/g" \
+         -e "s/@red/$(tput setaf 1)/g" \
+         -e "s/@green/$(tput setaf 2)/g" \
+         -e "s/@yellow/$(tput setaf 3)/g" \
+         -e "s/@blue/$(tput setaf 4)/g" \
+         -e "s/@magenta/$(tput setaf 5)/g" \
+         -e "s/@cyan/$(tput setaf 6)/g" \
+         -e "s/@white/$(tput setaf 7)/g" \
+         -e "s/@reset/$(tput sgr0)/g" \
+         -e "s/@b/$(tput bold)/g" \
+         -e "s/@u/$(tput sgr 0 1)/g"
+  printf '\033[0m'
+}
+myprompt() {
+ echo -n "$@" | sed \
+         -e "s/\(\(@\(red\|green\|yellow\|blue\|magenta\|cyan\|white\|reset\|b\|u\)\)\+\)[[]\{2\}\(.*\)[]]\{2\}/\1\4@reset/g" \
+         -e "s/@red/$(tput setaf 1)/g" \
+         -e "s/@green/$(tput setaf 2)/g" \
+         -e "s/@yellow/$(tput setaf 3)/g" \
+         -e "s/@blue/$(tput setaf 4)/g" \
+         -e "s/@magenta/$(tput setaf 5)/g" \
+         -e "s/@cyan/$(tput setaf 6)/g" \
+         -e "s/@white/$(tput setaf 7)/g" \
+         -e "s/@reset/$(tput sgr0)/g" \
+         -e "s/@b/$(tput bold)/g" \
+         -e "s/@u/$(tput sgr 0 1)/g"
+  printf '\033[0m'
+  read -n 1 test
+}
+
+read_var(){
+    VAR=$(grep $1 $2 | xargs)
+    IFS="=" read -ra VAR <<< "$VAR"
+    echo ${VAR[1]:="0"}
+}
+
+################################################################################
+# Action Controllers
+################################################################################
+helpAction()
+{
+  cat <<HEREDOC
+La Jungle Synchronization Shell
+Version: ${VERSION}
+
+Fonctionnement:
+ Lit le fichier ${CONF} pour effectuer une synchronisation des fichiers
+
+Usage:
+ ${SCRIPT_NAME} [ -i | --init ] [ -c | --connect ] [ -d | --dry ] [ -p | --progress ] [--help]
+
+Options:
+ -i, --init      Mode init, le fichier d'exclusion est ignoré
+ -c, --connect   Se connecte une fois
+ -d, --dry       Mode dry-run, les fichiers ne sont pas envoyés
+ -p, --progress  Affiche la progression
+ --help          Affiche l'aide
+HEREDOC
+}
+
+initAction()
+{
+  if [[ ${INIT} == false ]]; then
+    EXCLUDE=$(read_var EXCLUDE ${CONF})
+    if [[ ${EXCLUDE} == "0" ]]; then
+      say @magenta "Le fichier d'exclusion n'a pas été défini, une exclusion minimale sera appliquée"
+      myprompt @magenta "Pressez une touche pour continuer ou [cmd] + [c] pour annuler"
+      EXCLUDE="--exclude=.git --exclude=.git* --exclude=node_modules --exclude=.sass_cache --exclude=${CONF}"
+    else
+      if [[ ! -f ${EXCLUDE} ]]; then
+        say @magenta "Le fichier d'exclusion ${EXCLUDE} n'existe pas, une exclusion minimale sera appliquée"
+        myprompt @magenta "Pressez une touche pour continuer ou [cmd] + [c] pour annuler"
+        EXCLUDE="--exclude=.git --exclude=.git* --exclude=node_modules --exclude=.sass_cache --exclude=${CONF}"
+      else
+        EXCLUDE="--exclude-from ${EXCLUDE}"
+      fi
+    fi
+  else
+    EXCLUDE=""
+  fi
+  LOGIN=$(read_var LOGIN ${CONF})
+  if [[ ${LOGIN} == "0" ]]; then
+      say @red "<!>   La valeur obligatoire LOGIN du fichier ${CONF} est absente"
+  fi
+  LOCALDIR=$(read_var LOCALDIR ${CONF})
+  if [[ ${LOCALDIR} == "0" ]]; then
+    LOCALDIR="./";
+  fi
+  REMOTEDIR=$(read_var REMOTEDIR ${CONF})
+  if [[ ${REMOTEDIR} == "0" ]]; then
+      say @red "<!>   La valeur obligatoire REMOTEDIR du fichier ${CONF} est absente"
+  fi
+  OPTIONS=$(read_var OPTIONS ${CONF})
+  if [[ ${OPTIONS} == "0" ]]; then
+    OPTIONS="-arvp";
+  fi
+  SERVER=$(read_var SERVER ${CONF})
+  if [[ ${SERVER} == "0" ]]; then
+      say @red "<!>   La valeur obligatoire SERVER du fichier ${CONF} est absente"
+  fi
+}
+
+runAction()
+{
+  if [[ ${ADDGITVERSION} == true ]]; then
+    GIT=$(which git)
+    GITVERSION="${GIT} rev-parse --verify HEAD"
+    GITBRANCH="${GIT} rev-parse --abbrev-ref HEAD"
+    SYNCDATE="date"
+    ${SYNCDATE} > .last_sync
+    ${GITVERSION} >> .last_sync
+    ${GITBRANCH} >> .last_sync
+  fi
+  # Ne pas copier les droits locaux (après $OPTIONS, qui contient -p) : le SSD
+  # exFAT met tout en 700, ce qui a coupé l'API le 2026-12-26. Les fichiers créés
+  # par cet envoi arrivent en 700 et passent en 755/644 juste après.
+  [[ ${CPLT} == *--dry-run* ]] || ssh "${LOGIN}@${SERVER}" "touch ~/.sync_start"
+  CMD="rsync $OPTIONS --no-perms --no-owner --no-group $LOCALDIR $LOGIN@$SERVER:$REMOTEDIR $EXCLUDE $CPLT"
+  local _exit=0
+  ${CMD} || _exit=$?
+  if [[ ${CPLT} != *--dry-run* ]]; then
+    ssh "${LOGIN}@${SERVER}" "cd ${REMOTEDIR} && find . -path ./bot-telegram -prune -o -cnewer ~/.sync_start -perm 700 \\( -type d -exec chmod 755 {} + -o -type f -exec chmod 644 {} + \\); rm -f ~/.sync_start"
+  fi
+  [[ ${_exit} -eq 0 ]] || return ${_exit}
+  if [[ ${CONNECT} == true ]]; then
+    ssh ${LOGIN}@$SERVER
+  fi
+}
+
+
+################################################################################
+# Main
+################################################################################
+main()
+{
+  if [[ $# -gt 0 ]]; then
+    if [[ ! -f ${CONF} ]]; then
+      say @red "<!>   Le fichier ${CONF} est absent";
+      $(dispatch "help");
+      exit;
+    fi
+    if [[ $1 == *"-"* ]]; then
+      local _actionName=${DEFAULT_ACTION};
+    else
+      local _actionName=${1:-$DEFAULT_ACTION};
+      shift;
+    fi;
+    processOptions "$@"
+  else
+    local _actionName=${1:-$DEFAULT_ACTION};
+  fi
+  $(dispatch "init")
+
+  $(dispatch ${_actionName})
+}
+#main "${@:-}"
+main "$@"
