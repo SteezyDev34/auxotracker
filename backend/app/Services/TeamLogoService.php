@@ -10,6 +10,43 @@ use Illuminate\Support\Facades\Log;
 class TeamLogoService
 {
     /**
+     * Sous ce seuil, le fichier est le PNG transparent 1x1 (68 octets) que
+     * api.sofascore.com renvoie parfois à la place de la vraie photo. Il était
+     * conservé comme un vrai logo et jamais retenté. La vraie image reste
+     * disponible sur le CDN img.sofascore.com.
+     */
+    public const MIN_REAL_IMAGE_BYTES = 200;
+
+    public static function isRealImageFile(string $absolutePath): bool
+    {
+        return is_file($absolutePath) && filesize($absolutePath) >= self::MIN_REAL_IMAGE_BYTES;
+    }
+
+    public static function isRealImageContent(?string $content): bool
+    {
+        return $content !== null && strlen($content) >= self::MIN_REAL_IMAGE_BYTES;
+    }
+
+    /**
+     * Télécharge l'image d'une équipe/joueur depuis le CDN img.sofascore.com.
+     * Retourne les octets, ou null si l'image est absente ou un placeholder.
+     */
+    public function fetchFromCdn(int $sofascoreId): ?string
+    {
+        try {
+            $response = Http::timeout(20)
+                ->withHeaders($this->getDefaultHeaders())
+                ->get("https://img.sofascore.com/api/v1/team/{$sofascoreId}/image");
+            if ($response->successful() && self::isRealImageContent($response->body())) {
+                return $response->body();
+            }
+        } catch (\Throwable $e) {
+            Log::warning('Échec téléchargement logo CDN', ['sofascore_id' => $sofascoreId, 'error' => $e->getMessage()]);
+        }
+        return null;
+    }
+
+    /**
      * Répertoires de cache à inspecter pour les logos d'équipe (par sofascore_id).
      * Format attendu : {dir}/team_logos/{sofascoreId}.png (écrit par
      * fetch_team_logos() dans fetch_sofascore_cache.py — fetch navigateur,
@@ -40,7 +77,7 @@ class TeamLogoService
     {
         foreach ($this->getCacheCandidateDirs() as $dir) {
             $path = $dir . '/team_logos/' . $sofascoreId . '.png';
-            if (file_exists($path) && filesize($path) > 0) {
+            if (self::isRealImageFile($path)) {
                 return $path;
             }
         }
@@ -57,7 +94,7 @@ class TeamLogoService
     {
         $logoPath = "team_logos/{$team->id}.png";
 
-        if (Storage::disk('public')->exists($logoPath) && !$force) {
+        if (self::isRealImageFile(Storage::disk('public')->path($logoPath)) && !$force) {
             // Mettre à jour le champ img si nécessaire
             if ($team->img !== $logoPath) {
                 $team->update(['img' => $logoPath]);
@@ -126,14 +163,23 @@ class TeamLogoService
                     ->withHeaders($headers)
                     ->get($logoUrl);
 
-                if ($response->successful()) {
+                $body = $response->successful() ? $response->body() : null;
+                if ($body !== null && !self::isRealImageContent($body)) {
+                    // Placeholder 1x1 : retenter sur le CDN, sinon stratégie suivante
+                    $body = $this->fetchFromCdn((int) $team->sofascore_id);
+                    if ($body === null) {
+                        continue;
+                    }
+                }
+
+                if ($body !== null) {
                     $logoPath = "team_logos/{$team->id}.png";
 
                     // Créer le dossier s'il n'existe pas
                     Storage::disk('public')->makeDirectory('team_logos');
 
                     // Sauvegarder l'image
-                    Storage::disk('public')->put($logoPath, $response->body());
+                    Storage::disk('public')->put($logoPath, $body);
 
                     // Mettre à jour le champ img de l'équipe
                     $team->update(['img' => $logoPath]);
@@ -141,7 +187,7 @@ class TeamLogoService
                     Log::info("Logo téléchargé avec succès pour l'équipe {$team->name}", [
                         'path' => $logoPath,
                         'strategy' => ($index + 1),
-                        'file_size' => strlen($response->body())
+                        'file_size' => strlen($body)
                     ]);
 
                     return $logoPath;
