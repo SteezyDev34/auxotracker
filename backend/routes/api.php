@@ -69,6 +69,7 @@ Route::middleware('auth:sanctum')->group(function () {
 Route::post('/auxobot/bets', [BetController::class, 'storeAuxobot'])->middleware('auxobot');
 Route::patch('/auxobot/bets/{id}', [BetController::class, 'updateAuxobot'])->middleware('auxobot');
 Route::get('/auxobot/recommended-stake', [UserBankrollController::class, 'recommendedStakeForBot'])->middleware('auxobot');
+Route::post('/auxobot/teams/{sportId}/nickname', [SportController::class, 'reportTeamNickname'])->middleware('auxobot');
 
 // Routes des transactions
 Route::get('/transactions/stats', [TransactionController::class, 'stats']);

@@ -506,4 +506,66 @@ class SportController extends Controller
             ], 500);
         }
     }
+
+    /**
+     * Enregistre un surnom (alias) pour une équipe déjà identifiée -- appelé par
+     * un bot après qu'une résolution de nom (IA ou manuelle) ait confirmé qu'un
+     * terme différent (ex: "Venise", traduction française) désigne la même
+     * équipe qu'un nom déjà connu en base (ex: "Venezia"). But : enrichir
+     * `teams.nickname` une fois pour toutes, pour que `teams/search` trouve la
+     * correspondance directement la prochaine fois sans repasser par l'IA.
+     * `team_name` est recherché par nom exact OU par nickname existant (pas par
+     * ID, le bot appelant ne le connaît pas forcément) ; `Team::addNickname`
+     * gère déjà la déduplication insensible à la casse.
+     */
+    public function reportTeamNickname(Request $request, $sportId): JsonResponse
+    {
+        $validated = $request->validate([
+            'team_name' => 'required|string|max:191',
+            'nickname' => 'required|string|max:191',
+        ]);
+
+        try {
+            $teamName = trim($validated['team_name']);
+            $nickname = trim($validated['nickname']);
+            $teamNameLower = mb_strtolower($teamName);
+
+            $team = Team::whereExists(function ($q) use ($sportId) {
+                    $q->select(DB::raw(1))
+                        ->from('league_team')
+                        ->join('leagues', 'leagues.id', '=', 'league_team.league_id')
+                        ->whereRaw('league_team.team_id = teams.id')
+                        ->where('leagues.sport_id', $sportId);
+                })
+                ->where(function ($q) use ($teamNameLower) {
+                    $q->whereRaw('LOWER(teams.name) = ?', [$teamNameLower])
+                      ->orWhereRaw('LOWER(teams.nickname) LIKE ?', ['%' . $teamNameLower . '%']);
+                })
+                ->first();
+
+            if (!$team) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Équipe introuvable pour ce sport avec ce nom',
+                ], 404);
+            }
+
+            $team->addNickname($nickname);
+
+            return response()->json([
+                'success' => true,
+                'data' => [
+                    'team_id' => $team->id,
+                    'name' => $team->name,
+                    'nickname' => $team->nickname,
+                ],
+            ]);
+        } catch (\Exception $e) {
+            return response()->json([
+                'success' => false,
+                'message' => "Erreur lors de l'enregistrement du surnom d'équipe",
+                'error' => $e->getMessage()
+            ], 500);
+        }
+    }
 }

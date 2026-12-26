@@ -870,7 +870,7 @@ async function resolvePending() {
                               </div>
                             </div>
                             <div
-                              class="text-xs text-surface-600 dark:text-surface-400 mb-2"
+                              class="text-xs text-surface-600 dark:text-surface-400 mb-2 whitespace-pre-line"
                             >
                               {{
                                 bet.events[0].market ||
@@ -1000,7 +1000,7 @@ async function resolvePending() {
                               </div>
 
                               <div
-                                class="text-xs text-surface-600 dark:text-surface-400"
+                                class="text-xs text-surface-600 dark:text-surface-400 whitespace-pre-line"
                               >
                                 {{
                                   event.market ||

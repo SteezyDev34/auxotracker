@@ -66,7 +66,7 @@ const loading = ref(false);       // premier chargement (page 1)
 const loadingMore = ref(false);   // chargement d'une page suivante
 const error = ref(null);
 const selectedDate = ref(new Date());
-const selectedSport = ref({ label: 'Tennis', value: 2 });
+const selectedSport = ref({ label: 'Tous les sports', value: null });
 
 const sortOptions = [
     { label: 'Par défaut (ligue / heure)', value: null },
@@ -186,18 +186,9 @@ function tightnessLevel(score) {
     return 'low';
 }
 
-function set1Probabilities(match) {
-    const probs = [
-        { key: '15A', value: match.prob_15a_set1, edge: match.edge_15a },
-        { key: '30A', value: match.prob_30a_set1, edge: match.edge_30a },
-        { key: '40A', value: match.prob_40a_set1, edge: match.edge_40a },
-    ].filter((p) => p.value !== null && p.value !== undefined);
-    return probs;
-}
-
 // Seuil minimum de tightness : en dessous, un match est déséquilibré
 // (lopsided) et les probas moyennes calculées sur l'historique global ne
-// sont pas représentatives — même seuil que isValueBet() plus bas, et que
+// sont pas représentatives — même seuil que
 // le backend (MatchController::today). N'invalide que 15A/30A/40A (set) :
 // un joueur avantagé reste susceptible de mener 15A/30A/40A même sur un
 // match pas serré, contrairement aux patterns 30-0/G:40-0/15/30 qui restent
@@ -219,9 +210,17 @@ function inSetProbabilities(match) {
         { key: '30A (set)', value: match.prob_30a_in_set, gated: leadProbsGated },
         { key: '40A (set)', value: match.prob_40a_in_set, gated: leadProbsGated },
         { key: '30-0 (set)', value: match.prob_30love_in_set },
-        { key: 'G:40-0 (set)', value: match.prob_game_40_0_in_set },
-        { key: 'G:40-15 (set)', value: match.prob_game_40_15_in_set },
-        { key: 'G:40-30 (set)', value: match.prob_game_40_30_in_set },
+        { key: '4P (set)', value: match.prob_game_40_0_in_set },
+        { key: '5P (set)', value: match.prob_game_40_15_in_set },
+        { key: '6P (set)', value: match.prob_game_40_30_in_set },
+        { key: 'HOLD (set)', value: match.prob_hold_in_set },
+        { key: 'BREAK (set)', value: match.prob_break_in_set },
+        { key: '3P:40-0 (set)', value: match.prob_3p_400_in_set },
+        { key: '3P:30-15 (set)', value: match.prob_3p_3015_in_set },
+        { key: '3P:15-30 (set)', value: match.prob_3p_1530_in_set },
+        { key: '3P:0-40 (set)', value: match.prob_3p_040_in_set },
+        { key: 'AT:40-15 (set)', value: match.prob_reach_4015_in_set },
+        { key: 'AT:15-40 (set)', value: match.prob_reach_1540_in_set },
     ].filter((p) => p.value !== null && p.value !== undefined);
     return probs;
 }
@@ -243,102 +242,13 @@ function inSetLostServeProbabilities(match) {
     return probs;
 }
 
-// Seuil minimum d'edge pour compter comme "value bet" affiché en vert : un
-// simple edge > 0 capte trop de faux positifs statistiques quand la proba
-// moyenne du marché est juste collée au seuil de rentabilité de la cote de
-// référence (ex : 30-0, où ~46% des matchs dépassent la cote par pur bruit
-// de variance plutôt que par un vrai signal). On exige aussi un échantillon
-// fiable (sample_size >= 15) quand le contexte du match est fourni.
-const MIN_VALUE_BET_EDGE = 5;
-// Seuil minimum de tightness : les probas par pattern sont calculées sur un
-// échantillon global (tous niveaux de match confondus), pas segmenté par
-// tightness — sur un match pas serré (lopsided), ces probas moyennes ne sont
-// pas représentatives, donc pas de pari dessus (même seuil que le backend,
-// MatchController::today, demandé le 2026-10-14).
-const MIN_TIGHTNESS_FOR_BET = 50;
-function isValueBet(p, match) {
-    if (p.edge === null || p.edge === undefined || p.edge <= MIN_VALUE_BET_EDGE) return false;
-    if (match) {
-        const rel = sampleReliability(match);
-        if (rel && rel.level === 'low') return false;
-        const score = tightnessScore(match);
-        if (score !== null && score < MIN_TIGHTNESS_FOR_BET) return false;
-    }
-    return true;
-}
-
-// Probas de "patterns" de jeu — désormais avec edge (cotes de référence :
-// 30-0=2.00, jeu 40-0/40-15/40-30=3.00 chacun).
-function gamePatternProbabilities(match) {
+// Le serveur se retrouve mené 0-30 au moins une fois dans le set.
+function inSetLost030Probabilities(match) {
     const probs = [
-        { key: '30-0', value: match.prob_30love_set1, edge: match.edge_30love, title: "Proba qu'un des deux joueurs mène 30-0 (2 points à 0) à un moment du jeu" },
-        { key: 'G:40-0', value: match.prob_game_40_0, edge: match.edge_g40_0, title: 'Proba qu\'un jeu se termine 40-0 (à zéro, sans deuce)' },
-        { key: 'G:40-15', value: match.prob_game_40_15, edge: match.edge_g40_15, title: "Proba qu'un jeu se termine 40-15 (sans deuce)" },
-        { key: 'G:40-30', value: match.prob_game_40_30, edge: match.edge_g40_30, title: "Proba qu'un jeu se termine 40-30 (sans deuce)" },
-    ].filter((p) => p.value !== null && p.value !== undefined);
+        { name: match.team1_name, value: match.prob_lost_030_1_in_set },
+        { name: match.team2_name, value: match.prob_lost_030_2_in_set },
+    ].filter((p) => p.value !== null && p.value !== undefined && p.name);
     return probs;
-}
-
-// Reformulation positive du "Break❤️" : proba qu'un joueur gagne AU MOINS UN
-// point sur son propre service (complémentaire de perdre 0-40) — purement
-// informatif, pas de cote de référence pour cette formulation.
-function atLeastOnePointOnServeProbabilities(match) {
-    if (match.prob_server_loss_to_love === null || match.prob_server_loss_to_love === undefined) return null;
-    return Math.round((100 - match.prob_server_loss_to_love) * 100) / 100;
-}
-
-// Qui mène 15-0 (asymétrique par nature : chaque joueur a son propre taux,
-// pas de moyenne fusionnée — un faible face au n°1 mondial ne mènera que
-// rarement 15-0, même si l'un des deux le fait forcément après le 1er point).
-// Cote de référence : 1.40.
-function leads15_0Probabilities(match) {
-    const probs = [];
-    if (match.prob_team1_leads_15_0 !== null && match.prob_team1_leads_15_0 !== undefined) {
-        probs.push({ name: match.team1_name, value: match.prob_team1_leads_15_0, edge: match.edge_leads1 });
-    }
-    if (match.prob_team2_leads_15_0 !== null && match.prob_team2_leads_15_0 !== undefined) {
-        probs.push({ name: match.team2_name, value: match.prob_team2_leads_15_0, edge: match.edge_leads2 });
-    }
-    return probs;
-}
-
-// Perd le 1er point QUAND IL SERT (spécifique au service, pas mélangé au
-// retour comme "mène 15-0") — cote de référence : 2.00.
-function lostFirstPointOnServeProbabilities(match) {
-    const probs = [];
-    if (match.prob_lost_serve1 !== null && match.prob_lost_serve1 !== undefined) {
-        probs.push({ name: match.team1_name, value: match.prob_lost_serve1, edge: match.edge_lost_serve1 });
-    }
-    if (match.prob_lost_serve2 !== null && match.prob_lost_serve2 !== undefined) {
-        probs.push({ name: match.team2_name, value: match.prob_lost_serve2, edge: match.edge_lost_serve2 });
-    }
-    return probs;
-}
-
-// Perd TOUT son jeu de service à zéro (0-40, le relanceur gagne les 4
-// premiers points) — pendant par joueur de prob_server_loss_to_love
-// (qui moyenne les 2 joueurs, utilisé seulement pour le tri). Pas de cote
-// de référence confirmée pour ce marché -> pas d'edge, badge informatif.
-function serverLoss0_40Probabilities(match) {
-    const probs = [];
-    if (match.prob_server_loss1 !== null && match.prob_server_loss1 !== undefined) {
-        probs.push({ name: match.team1_name, value: match.prob_server_loss1 });
-    }
-    if (match.prob_server_loss2 !== null && match.prob_server_loss2 !== undefined) {
-        probs.push({ name: match.team2_name, value: match.prob_server_loss2 });
-    }
-    return probs;
-}
-
-// Fiabilité de l'échantillon derrière les probas 15A/30A/40A (nb de jeux ou
-// de matchs, le plus petit des deux joueurs) — un edge élevé sur un petit
-// échantillon est moins fiable qu'un edge modéré sur un gros échantillon.
-function sampleReliability(match) {
-    const n = match.sample_size;
-    if (n === null || n === undefined) return null;
-    if (n >= 30) return { level: 'high', label: `n=${n}` };
-    if (n >= 15) return { level: 'medium', label: `n=${n}` };
-    return { level: 'low', label: `n=${n}` };
 }
 
 function tightnessBreakdown(match) {
@@ -359,7 +269,11 @@ function dateStr() {
 }
 
 // Chargement initial (ou changement de filtre) : reset pagination
+// `loadId` ignore les réponses d'un filtre déjà remplacé par un plus récent.
+let loadId = 0;
+
 async function load() {
+    const id = ++loadId;
     loading.value = true;
     error.value = null;
     currentPage.value = 1;
@@ -367,24 +281,28 @@ async function load() {
     matches.value = [];
     try {
         const res = await MatchService.getTodayMatches(selectedSport.value?.value ?? null, dateStr(), 1, PER_PAGE, selectedSort.value?.value ?? null, valueBetsOnly.value);
+        if (id !== loadId) return;
         matches.value = res.matches || [];
         totalCount.value = res.total ?? matches.value.length;
         hasMore.value = !!res.has_more;
     } catch (e) {
+        if (id !== loadId) return;
         error.value = 'Erreur lors du chargement des matchs.';
         console.error(e);
     } finally {
-        loading.value = false;
+        if (id === loadId) loading.value = false;
     }
 }
 
 // Lazy loading : charge la page suivante et l'ajoute à la liste existante
 async function loadMore() {
     if (loadingMore.value || loading.value || !hasMore.value) return;
+    const id = loadId;
     loadingMore.value = true;
     try {
         const nextPage = currentPage.value + 1;
         const res = await MatchService.getTodayMatches(selectedSport.value?.value ?? null, dateStr(), nextPage, PER_PAGE, selectedSort.value?.value ?? null, valueBetsOnly.value);
+        if (id !== loadId) return;
         matches.value = [...matches.value, ...(res.matches || [])];
         currentPage.value = nextPage;
         hasMore.value = !!res.has_more;
@@ -406,6 +324,11 @@ function setupObserver() {
     }, { rootMargin: '200px' });
     if (sentinel.value) observer.observe(sentinel.value);
 }
+
+// Chaque filtre recharge la liste dès qu'il change
+watch([selectedDate, selectedSport, selectedSort, valueBetsOnly], () => {
+    if (selectedDate.value instanceof Date) load();
+});
 
 watch(sentinel, (el) => {
     if (el) setupObserver();
@@ -435,7 +358,7 @@ onMounted(load);
                 <Select v-model="selectedSort" :options="sortOptions" optionLabel="label" class="w-56" />
             </div>
             <div class="flex items-center gap-2 pb-2">
-                <Checkbox v-model="valueBetsOnly" :binary="true" inputId="valueBetsOnly" @change="load" />
+                <Checkbox v-model="valueBetsOnly" :binary="true" inputId="valueBetsOnly" />
                 <label for="valueBetsOnly" class="text-sm text-surface-600 dark:text-surface-400 cursor-pointer">
                     💰 Value bets uniquement (edge {{ '>' }} 0)
                 </label>
@@ -573,7 +496,7 @@ onMounted(load);
                         </div>
 
                         <!-- Probas "au moins une fois dans le set" (historique réel, tous marchés) — vert si au-dessus du seuil -->
-                        <div v-if="inSetProbabilities(match).length || inSetLeadsProbabilities(match).length || inSetLostServeProbabilities(match).length"
+                        <div v-if="inSetProbabilities(match).length || inSetLeadsProbabilities(match).length || inSetLostServeProbabilities(match).length || inSetLost030Probabilities(match).length"
                              class="shrink-0 flex flex-wrap gap-1 max-w-[220px] justify-end">
                             <span v-for="p in inSetProbabilities(match)" :key="p.key"
                                   :class="['text-[10px] font-semibold px-1.5 py-0.5 rounded whitespace-nowrap',
@@ -596,55 +519,12 @@ onMounted(load);
                                   :title="`Fréquence historique réelle que ${p.name} perde le 1er point sur son service au moins une fois dans le set : ${p.value}%`">
                                 {{ Math.round(p.value) >= IN_SET_GREEN_THRESHOLD ? '✅ ' : '🎾' }}{{ p.name }} perd 1er pt srv (set) {{ Math.round(p.value) }}%
                             </span>
-                        </div>
-
-                        <!-- Probas 15A/30A/40A par jeu (quand calculées) — vert = value bet (edge > 0 vs cote de référence) -->
-                        <div v-if="set1Probabilities(match).length" class="shrink-0 flex flex-wrap gap-1 max-w-[220px] justify-end">
-                            <span v-for="p in set1Probabilities(match)" :key="p.key"
+                            <span v-for="p in inSetLost030Probabilities(match)" :key="'030-set-' + p.name"
                                   :class="['text-[10px] font-semibold px-1.5 py-0.5 rounded whitespace-nowrap',
-                                           isValueBet(p, match) ? 'bg-green-100 text-green-700 dark:bg-green-900/40 dark:text-green-300' :
+                                           Math.round(p.value) >= IN_SET_GREEN_THRESHOLD ? 'bg-green-100 text-green-700 dark:bg-green-900/40 dark:text-green-300' :
                                            'bg-surface-100 text-surface-600 dark:bg-surface-800 dark:text-surface-300']"
-                                  :title="`Proba ${p.key} par jeu : ${p.value}%` + (p.edge !== null && p.edge !== undefined ? ` (edge ${p.edge > 0 ? '+' : ''}${p.edge} pts vs cote de référence)` : '')">
-                                {{ isValueBet(p, match) ? '💰 ' : '' }}{{ p.key }} {{ Math.round(p.value) }}%
-                            </span>
-                            <span v-if="sampleReliability(match)"
-                                  :class="['text-[10px] font-semibold px-1.5 py-0.5 rounded whitespace-nowrap',
-                                           sampleReliability(match).level === 'high' ? 'bg-blue-100 text-blue-700 dark:bg-blue-900/40 dark:text-blue-300' :
-                                           sampleReliability(match).level === 'medium' ? 'bg-yellow-100 text-yellow-700 dark:bg-yellow-900/40 dark:text-yellow-300' :
-                                           'bg-red-100 text-red-700 dark:bg-red-900/40 dark:text-red-300']"
-                                  title="Taille de l'échantillon (jeux/matchs, le plus petit des 2 joueurs) derrière ces probas — plus c'est grand, plus c'est fiable">
-                                {{ sampleReliability(match).label }}
-                            </span>
-                            <span v-for="p in gamePatternProbabilities(match)" :key="p.key"
-                                  :class="['text-[10px] font-semibold px-1.5 py-0.5 rounded whitespace-nowrap',
-                                           isValueBet(p, match) ? 'bg-green-100 text-green-700 dark:bg-green-900/40 dark:text-green-300' :
-                                           'bg-purple-100 text-purple-700 dark:bg-purple-900/40 dark:text-purple-300']"
-                                  :title="p.title + ` : ${p.value}%` + (p.edge !== null && p.edge !== undefined ? ` (edge ${p.edge > 0 ? '+' : ''}${p.edge} pts)` : '')">
-                                {{ isValueBet(p, match) ? '💰 ' : '' }}{{ p.key }} {{ Math.round(p.value) }}%
-                            </span>
-                            <span v-if="atLeastOnePointOnServeProbabilities(match) !== null"
-                                  class="text-[10px] font-semibold px-1.5 py-0.5 rounded whitespace-nowrap bg-purple-100 text-purple-700 dark:bg-purple-900/40 dark:text-purple-300"
-                                  title="Proba (moyenne des 2 joueurs) de gagner au moins 1 point sur son propre jeu de service (complémentaire de le perdre à 0-40)">
-                                ≥1pt srv: {{ Math.round(atLeastOnePointOnServeProbabilities(match)) }}%
-                            </span>
-                            <span v-for="p in leads15_0Probabilities(match)" :key="'leads-' + p.name"
-                                  :class="['text-[10px] font-semibold px-1.5 py-0.5 rounded whitespace-nowrap',
-                                           isValueBet(p, match) ? 'bg-green-100 text-green-700 dark:bg-green-900/40 dark:text-green-300' :
-                                           'bg-indigo-100 text-indigo-700 dark:bg-indigo-900/40 dark:text-indigo-300']"
-                                  :title="`Proba que ${p.name} mène 15-0 (gagne le 1er point du jeu) : ${p.value}%`+ (p.edge !== null && p.edge !== undefined ? ` (edge ${p.edge > 0 ? '+' : ''}${p.edge} pts)` : '')">
-                                {{ isValueBet(p, match) ? '💰 ' : '🥇' }}{{ p.name }} 15-0: {{ Math.round(p.value) }}%
-                            </span>
-                            <span v-for="p in lostFirstPointOnServeProbabilities(match)" :key="'lostserve-' + p.name"
-                                  :class="['text-[10px] font-semibold px-1.5 py-0.5 rounded whitespace-nowrap',
-                                           isValueBet(p, match) ? 'bg-green-100 text-green-700 dark:bg-green-900/40 dark:text-green-300' :
-                                           'bg-orange-100 text-orange-700 dark:bg-orange-900/40 dark:text-orange-300']"
-                                  :title="`Proba que ${p.name} perde le 1er point sur SON service : ${p.value}%`+ (p.edge !== null && p.edge !== undefined ? ` (edge ${p.edge > 0 ? '+' : ''}${p.edge} pts)` : '')">
-                                {{ isValueBet(p, match) ? '💰 ' : '🎾' }}{{ p.name }} perd 1er pt srv: {{ Math.round(p.value) }}%
-                            </span>
-                            <span v-for="p in serverLoss0_40Probabilities(match)" :key="'serverloss-' + p.name"
-                                  class="text-[10px] font-semibold px-1.5 py-0.5 rounded whitespace-nowrap bg-rose-100 text-rose-700 dark:bg-rose-900/40 dark:text-rose-300"
-                                  :title="`Proba que ${p.name} perde TOUT son jeu de service à zéro (0-40) : ${p.value}%`">
-                                ⚠️ {{ p.name }} 0-40: {{ Math.round(p.value) }}%
+                                  :title="`Fréquence historique réelle que ${p.name} (serveur) se retrouve à 0-30 au moins une fois dans le set : ${p.value}%`">
+                                {{ Math.round(p.value) >= IN_SET_GREEN_THRESHOLD ? '✅ ' : '⚠️' }}{{ p.name }} 0-30 srv (set) {{ Math.round(p.value) }}%
                             </span>
                         </div>
 
