@@ -24,6 +24,7 @@ class MatchModel extends Model
         'team_2_sofascore_id',
         'match_start_date',
         'match_start_time',
+        'status',
         'tournament_sofascore_id',
         'sport_id',
         'sofascore_link'

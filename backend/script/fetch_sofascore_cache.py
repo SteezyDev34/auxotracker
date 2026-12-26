@@ -476,70 +476,71 @@ def _fetch_leagues_with_logo_from_prod() -> set:
         "les ligues déjà logotées")
 
 
+# Logos d'équipes/ligues absents chez Sofascore : retenus 7 jours.
+LOGO_MISSING_PATH = STORAGE_BASE / ".team_league_logo_missing.json"
+LOGO_MISSING_TTL = 7 * 86400
+_logos_fetched_this_run = set()
+
+
+def _fetch_logos(kind: str, ids, path_for, already_in_prod: set, label: str) -> None:
+    """Logos manquants (kind : team ou unique-tournament), en direct sur le CDN
+    (non bloqué, voir CdnImageClient), 3 à la fois. Ignore ceux déjà en prod, en
+    cache, déjà pris pour une autre date du même run, ou absents depuis < 7 jours."""
+    if os.environ.get("SKIP_LOGOS") == "1":
+        return
+    now = time.time()
+    try:
+        missing = {k: v for k, v in json.loads(LOGO_MISSING_PATH.read_text()).items() if now - v < LOGO_MISSING_TTL}
+    except Exception:
+        missing = {}
+    todo = [int(i) for i in ids
+            if int(i) not in already_in_prod
+            and (kind, int(i)) not in _logos_fetched_this_run
+            and f"{kind}:{i}" not in missing
+            and not _is_real_image_file(path_for(i))]
+    print(f"\n  📸 Logos {label}: {len(todo)} à télécharger sur {len(ids)}")
+    if not todo:
+        return
+
+    def _one(i):
+        client = CdnImageClient()
+        content = _browser_fetch_image(client, f"https://img.sofascore.com/api/v1/{kind}/{i}/image")
+        time.sleep(0.4)
+        # 200 trop petit = image vide 1x1 : absente, comme un 404.
+        return i, content, client.last_binary_status in (200, 404)
+
+    downloaded = 0
+    with ThreadPoolExecutor(3) as pool:
+        for i, content, answered in pool.map(_one, todo):
+            if content:
+                path_for(i).write_bytes(content)
+                _logos_fetched_this_run.add((kind, i))
+                downloaded += 1
+            elif answered:
+                missing[f"{kind}:{i}"] = now
+    try:
+        LOGO_MISSING_PATH.write_text(json.dumps(missing))
+    except Exception:
+        pass
+    print(f"  📊 Logos {label} téléchargés: {downloaded}/{len(todo)}")
+
+
 def fetch_league_logos(driver: webdriver.Chrome, cache_dir: Path, unique_ids: dict, label: str) -> None:
     """Logos des ligues du jour, dans {cache_dir}/league_logos/{uid}-light.png
-    (lu par LeagueLogoService.findCachedLeagueLogo). Avant, seul le tennis les
-    récupérait : les autres sports comptaient sur prod, bloquée par Sofascore."""
+    (lu par LeagueLogoService.findCachedLeagueLogo)."""
     logos_dir = cache_dir / "league_logos"
     logos_dir.mkdir(parents=True, exist_ok=True)
-    already_in_prod = _fetch_leagues_with_logo_from_prod()
-    todo = [uid for uid in unique_ids
-            if int(uid) not in already_in_prod
-            and not _is_real_image_file(logos_dir / f"{uid}-light.png")]
-    print(f"\n  📸 Logos ligues {label}: {len(todo)} à télécharger sur {len(unique_ids)}")
-    downloaded = 0
-    for uid in todo:
-        content = _browser_fetch_image(driver, f"https://api.sofascore.com/api/v1/unique-tournament/{uid}/image")
-        if content:
-            (logos_dir / f"{uid}-light.png").write_bytes(content)
-            downloaded += 1
-        _polite_sleep((1.0, 1.8))
-    print(f"  📊 Logos ligues téléchargés: {downloaded}/{len(todo)}")
+    _fetch_logos("unique-tournament", unique_ids, lambda i: logos_dir / f"{i}-light.png",
+                 _fetch_leagues_with_logo_from_prod(), f"ligues {label}")
 
 
 def fetch_team_logos(driver: webdriver.Chrome, cache_dir: Path, team_ids: dict, label: str) -> None:
-    """
-    Télécharge les logos des équipes/joueurs apparaissant dans les matchs du
-    jour, via fetch navigateur (même contrainte que les logos de tournois :
-    bloqué en HTTP direct — 403 confirmé).
-
-    Écrit dans {cache_dir}/team_logos/{sofascoreId}.png — chemin lu par
-    TeamLogoService.findCachedTeamLogo() (service PHP partagé).
-    """
+    """Logos des équipes des matchs, dans {cache_dir}/team_logos/{sofascoreId}.png
+    (lu par TeamLogoService.findCachedTeamLogo)."""
     logos_dir = cache_dir / "team_logos"
     logos_dir.mkdir(parents=True, exist_ok=True)
-
-    total = len(team_ids)
-    if total == 0:
-        return
-
-    already_in_prod = _fetch_teams_with_logo_from_prod()
-    if already_in_prod:
-        print(f"  ⏭️  {len(already_in_prod)} équipe(s) déjà logotée(s) en prod — skip")
-
-    print(f"\n  📸 Fetch logos équipes pour {total} équipes {label}...")
-
-    downloaded = 0
-    skipped_prod = 0
-    for i, (tid, name) in enumerate(team_ids.items(), 1):
-        logo_file = logos_dir / f"{tid}.png"
-        if _is_real_image_file(logo_file):
-            continue
-        if tid in already_in_prod:
-            skipped_prod += 1
-            continue
-
-        img_url = f"https://api.sofascore.com/api/v1/team/{tid}/image"
-        content = _browser_fetch_image(driver, img_url)
-        if content:
-            logo_file.write_bytes(content)
-            downloaded += 1
-        _polite_sleep((1.0, 1.8))
-
-    if skipped_prod:
-        print(f"  📊 Logos ignorés (déjà en prod): {skipped_prod}")
-
-    print(f"  📊 Logos équipes téléchargés: {downloaded}/{total}")
+    _fetch_logos("team", team_ids, lambda i: logos_dir / f"{i}.png",
+                 _fetch_teams_with_logo_from_prod(), f"équipes {label}")
 
 
 def _fetch_tennis_leagues_with_logo_from_prod() -> set:
@@ -1002,6 +1003,25 @@ def _report_tennis_player_stats_not_found_to_prod(pid: int, year: int) -> None:
         print(f"  ⚠️  Impossible de signaler le 404 stats joueur {pid} en prod: {e}", file=sys.stderr)
 
 
+# Fiches joueurs déjà en prod : relues chez Sofascore tous les 30 jours (photo,
+# résidence, poids...), au plus 50 par run pour ne pas rallonger l'import.
+DETAILS_REFRESH_PATH = STORAGE_BASE / ".tennis_details_refreshed.json"
+DETAILS_REFRESH_AGE = 30 * 86400
+DETAILS_REFRESH_MAX_PER_RUN = 50
+
+
+# Le tennis appelle fetch_player_details() match par match : ces états valent
+# pour tout le run.
+_details_refreshed_this_run = 0
+_tennis_photos_in_prod = None
+
+
+def _details_due(pid: int, refreshed: dict, now: float) -> bool:
+    """Fiche déjà en prod, à relire maintenant ?"""
+    return (_details_refreshed_this_run < DETAILS_REFRESH_MAX_PER_RUN
+            and now - refreshed.get(str(pid), 0) > DETAILS_REFRESH_AGE)
+
+
 def fetch_player_details(driver: webdriver.Chrome, player_ids: list, cache_dir: Path, year: int):
     """Fetch and cache player details, stats, and images for all given player IDs."""
     players_dir = cache_dir / "players"
@@ -1028,6 +1048,15 @@ def fetch_player_details(driver: webdriver.Chrome, player_ids: list, cache_dir: 
 
     stats_404_blacklist = _load_stats_404_blacklist()
 
+    try:
+        details_refreshed = json.loads(DETAILS_REFRESH_PATH.read_text())
+    except Exception:
+        details_refreshed = {}
+
+    global _details_refreshed_this_run, _tennis_photos_in_prod
+    if _tennis_photos_in_prod is None:
+        _tennis_photos_in_prod = _fetch_teams_with_logo_from_prod()
+
     for i, (pid, name) in enumerate(player_ids, 1):
         print(f"  [{i}/{total}] {name} (ID: {pid})")
         made_request = False
@@ -1048,11 +1077,14 @@ def fetch_player_details(driver: webdriver.Chrome, player_ids: list, cache_dir: 
                     # Ne pas faire continue ici — on vérifie quand même les stats
             except Exception:
                 pass
-        elif pid in already_detailed_prod:
+        elif pid in already_detailed_prod and not _details_due(pid, details_refreshed, time.time()):
             print(f"    ⏭️  Détails déjà en prod — skip")
         else:
             url = f"https://www.sofascore.com/api/v1/team/{pid}"
             made_request = True
+            if pid in already_detailed_prod:
+                _details_refreshed_this_run += 1
+                print(f"    🔄 Fiche de plus de 30 jours — relecture")
             data, http_status = fetch_json(driver, url, with_status=True)
             if data and "error" not in data:
                 details_file.write_text(json.dumps(data, ensure_ascii=False))
@@ -1063,6 +1095,11 @@ def fetch_player_details(driver: webdriver.Chrome, player_ids: list, cache_dir: 
                     "player_name": data.get("team", {}).get("name", name),
                 }, ensure_ascii=False))
                 print(f"    ✅ Détails écrits")
+                details_refreshed[str(pid)] = int(time.time())
+                try:
+                    DETAILS_REFRESH_PATH.write_text(json.dumps(details_refreshed))
+                except Exception:
+                    pass
             elif http_status == 404:
                 # Vraie absence confirmée — seul cas qui justifie un cache
                 # négatif de 24h (voir même logique pour les stats/last_events :
@@ -1185,8 +1222,8 @@ def fetch_player_details(driver: webdriver.Chrome, player_ids: list, cache_dir: 
         # --- Image ---
         logo_file = logos_dir / f"{pid}.png"
         img_meta_file = meta_dir / f"player_image_{pid}.meta"
-        if pid in already_detailed_prod:
-            print(f"    ⏭️  Image déjà en prod (joueur détaillé) — skip")
+        if pid in _tennis_photos_in_prod:
+            print(f"    ⏭️  Image déjà en prod — skip")
         elif not _is_real_image_file(logo_file):
             # Check tombstone
             if img_meta_file.exists():
@@ -1488,8 +1525,48 @@ def extract_unique_tournament_ids(cache_dir: Path) -> dict:
     return ids
 
 
-def fetch_sport_standings(driver: webdriver.Chrome, cache_dir: Path, unique_ids: dict):
-    """Fetch featured-events + standings for each unique tournament via Chrome."""
+# Import sur plusieurs jours (import_window.sh) : date de dernière lecture des
+# classements et des effectifs, relus au plus une fois par semaine. À la racine
+# de sofascore_cache, hors des dossiers envoyés et archivés.
+WINDOW_REREAD_AGE = 7 * 86400
+
+
+class ReadMemory:
+    """{"standings": {tournoi: epoch}, "squads": {équipe: epoch}} pour un sport."""
+
+    def __init__(self, sport: str):
+        self.path = STORAGE_BASE / f".window_state_{sport.replace('-', '_')}.json"
+        try:
+            self.data = json.loads(self.path.read_text())
+        except Exception:
+            self.data = {}
+
+    def recent(self, kind: str, key) -> bool:
+        return time.time() - self.data.get(kind, {}).get(str(key), 0) < WINDOW_REREAD_AGE
+
+    def mark(self, kind: str, key) -> None:
+        self.data.setdefault(kind, {})[str(key)] = int(time.time())
+        tmp = self.path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(self.data))
+        tmp.replace(self.path)
+
+
+def _season_from_events(cache_dir: Path, uid):
+    """Saison du tournoi d'après ses matchs déjà en cache (évite une requête
+    featured-events par tournoi)."""
+    try:
+        for e in json.loads((cache_dir / f"tournament_events_{uid}.json").read_text()).get("events", []):
+            if (e.get("season") or {}).get("id"):
+                return e["season"]
+    except Exception:
+        pass
+    return None
+
+
+def fetch_sport_standings(driver: webdriver.Chrome, cache_dir: Path, unique_ids: dict, memory: "ReadMemory" = None):
+    """Classements de chaque tournoi. `memory` : ignore ceux lus depuis < 7 jours."""
+    if memory is not None:
+        unique_ids = {u: n for u, n in unique_ids.items() if not memory.recent("standings", u)}
     total = len(unique_ids)
     print(f"\n  👥 Fetch standings pour {total} ligues via Chrome...")
     standings_count = 0
@@ -1498,6 +1575,12 @@ def fetch_sport_standings(driver: webdriver.Chrome, cache_dir: Path, unique_ids:
         # --- featured-events → get season ID ---
         featured_file = cache_dir / f"featured_events_{uid}.json"
         season_id = None
+
+        if not featured_file.exists():
+            season = _season_from_events(cache_dir, uid)
+            if season:
+                # Même forme que featured-events : lu par getSeasonIdFromCache (PHP).
+                featured_file.write_text(json.dumps({"featuredEvents": [{"season": season}]}, ensure_ascii=False))
 
         if featured_file.exists():
             try:
@@ -1549,12 +1632,16 @@ def fetch_sport_standings(driver: webdriver.Chrome, cache_dir: Path, unique_ids:
                 if not cached.get("_negative_cache"):
                     print(f"  [{i}/{total}] {name} — standings déjà en cache")
                     standings_count += 1
+                    if memory is not None:
+                        memory.mark("standings", uid)
                     continue
             except Exception:
                 pass
 
         url = f"https://www.sofascore.com/api/v1/unique-tournament/{uid}/season/{season_id}/standings/total"
-        data = fetch_json(driver, url)
+        data, status = fetch_json(driver, url, with_status=True)
+        if memory is not None and status in (200, 404):
+            memory.mark("standings", uid)
         if data and "error" not in data:
             standings_file.write_text(json.dumps(data, ensure_ascii=False))
             rows = sum(len(g.get("rows", [])) for g in data.get("standings", []))
@@ -1569,7 +1656,8 @@ def fetch_sport_standings(driver: webdriver.Chrome, cache_dir: Path, unique_ids:
     print(f"  📊 Standings mis en cache: {standings_count}/{total}")
 
 
-def fetch_generic_scheduled_events(driver: webdriver.Chrome, cache_dir: Path, unique_ids: dict, target_date: str, sport_label: str) -> int:
+def fetch_generic_scheduled_events(driver: webdriver.Chrome, cache_dir: Path, unique_ids: dict, target_date: str, sport_label: str,
+                                   max_age: float = None) -> int:
     """
     Pour chaque tournoi (unique_ids), fetche
     unique-tournament/{id}/scheduled-events/{target_date} et cache le résultat
@@ -1580,6 +1668,9 @@ def fetch_generic_scheduled_events(driver: webdriver.Chrome, cache_dir: Path, un
     persister les matchs en BDD. Contrairement à featured_events_{id}.json (un
     seul match "à la une", pas forcément du jour), ceci contient le programme
     réel du jour pour ce tournoi.
+
+    max_age (secondes) : relit les fichiers plus anciens (horaires modifiés,
+    reports). Si la relecture échoue, l'ancien contenu est gardé.
     """
     dt = datetime.strptime(target_date, "%Y-%m-%d")
     day_start = int(dt.replace(tzinfo=timezone.utc).timestamp()) - 3600
@@ -1591,11 +1682,13 @@ def fetch_generic_scheduled_events(driver: webdriver.Chrome, cache_dir: Path, un
     total_events = 0
     for i, (uid, name) in enumerate(unique_ids.items(), 1):
         cache_file = cache_dir / f"tournament_events_{uid}.json"
+        has_events = False
 
         if cache_file.exists():
             try:
                 cached = json.loads(cache_file.read_text())
-                if not cached.get("_negative_cache"):
+                has_events = not cached.get("_negative_cache")
+                if has_events and (max_age is None or time.time() - cache_file.stat().st_mtime < max_age):
                     n = len(cached.get("events", []))
                     print(f"  [{i}/{total}] {name} — cache ({n} matchs)")
                     total_events += n
@@ -1617,7 +1710,7 @@ def fetch_generic_scheduled_events(driver: webdriver.Chrome, cache_dir: Path, un
             cache_file.write_text(json.dumps({"events": today_events}, ensure_ascii=False))
             print(f"  [{i}/{total}] {name} — {len(today_events)} matchs")
             total_events += len(today_events)
-        else:
+        elif not has_events or (data and "error" not in data):
             cache_file.write_text(json.dumps({"_negative_cache": True, "fetched_at": datetime.now().isoformat()}, ensure_ascii=False))
 
         _polite_sleep((0.7, 1.4))
@@ -1626,7 +1719,8 @@ def fetch_generic_scheduled_events(driver: webdriver.Chrome, cache_dir: Path, un
     return total_events
 
 
-def fetch_team_players(driver: webdriver.Chrome, cache_dir: Path, team_ids: dict, label: str) -> None:
+def fetch_team_players(driver: webdriver.Chrome, cache_dir: Path, team_ids: dict, label: str,
+                       memory: "ReadMemory" = None, limit: int = 0) -> int:
     """
     Télécharge l'effectif complet de chaque équipe via team/{id}/players —
     endpoint qui renvoie la liste réelle des joueurs (contrairement à
@@ -1637,13 +1731,21 @@ def fetch_team_players(driver: webdriver.Chrome, cache_dir: Path, team_ids: dict
     Écrit dans {cache_dir}/team_players/{teamId}.json — lu par le pipeline PHP
     (ImportSportFromCache::importPlayersForTeam) pour créer/mettre à jour les
     Player, sans jamais taper l'API Sofascore depuis le serveur (bloquée 403).
+
+    `memory` : ignore les effectifs lus depuis moins de 7 jours. `limit` : au
+    plus ce nombre d'équipes (0 = toutes), le reste au run suivant. Retourne le
+    nombre d'équipes demandées.
     """
     players_dir = cache_dir / "team_players"
     players_dir.mkdir(parents=True, exist_ok=True)
 
+    if memory is not None:
+        team_ids = {t: n for t, n in team_ids.items() if not memory.recent("squads", t)}
+        if limit:
+            team_ids = dict(list(team_ids.items())[:limit])
     total = len(team_ids)
     if total == 0:
-        return
+        return 0
     print(f"\n  🧑‍🤝‍🧑 Fetch effectifs pour {total} équipes {label}...")
 
     # Un 404 (Sofascore n'a pas d'effectif) est définitif pour la journée ; toute
@@ -1654,6 +1756,8 @@ def fetch_team_players(driver: webdriver.Chrome, cache_dir: Path, team_ids: dict
         try:
             cached = json.loads((players_dir / f"{tid}.json").read_text())
             if not cached.get("_negative_cache") or cached.get("status") == 404:
+                if memory is not None:
+                    memory.mark("squads", tid)
                 continue
         except Exception:
             pass
@@ -1676,6 +1780,8 @@ def fetch_team_players(driver: webdriver.Chrome, cache_dir: Path, team_ids: dict
                 cache_file.write_text(json.dumps(neg, ensure_ascii=False))
                 if status != 404:
                     failed.append(tid)
+            if memory is not None and tid not in failed:
+                memory.mark("squads", tid)
             _polite_sleep((0.7, 1.4))
         todo = failed
         if not todo:
@@ -1683,6 +1789,7 @@ def fetch_team_players(driver: webdriver.Chrome, cache_dir: Path, team_ids: dict
         print(f"  🔁 {len(todo)} effectifs en échec{', nouvelle tentative' if attempt == 0 else ', à reprendre au prochain run'}")
 
     print(f"  📊 Effectifs équipes mis en cache: {fetched}/{total}")
+    return total
 
 
 def extract_player_ids_from_team_players_files(cache_dir: Path) -> dict:
@@ -1819,18 +1926,9 @@ def fetch_player_images(driver: webdriver.Chrome, cache_dir: Path, player_ids: d
     print(f"  📊 Photos joueurs téléchargées: {downloaded}/{len(todo)}")
 
 
-def fetch_sport_scheduled(driver: webdriver.Chrome, sport: str, target_date: str, fetch_players: bool = True) -> bool:
-    """Retourne False si la 1re page du programme n'a pas pu être récupérée
-    (403 anti-bot, extension muette...) : rien d'exploitable, main() sort alors
-    en erreur au lieu d'annoncer un fetch réussi avec 0 tournoi."""
-    cfg = SPORTS_CONFIG[sport]
-    slug = cfg["sport_slug"]
-    cache_subdir = cfg["cache_subdir"]
-    cache_dir = STORAGE_BASE / cache_subdir / target_date
+def _fetch_schedule_pages(driver, slug: str, cache_dir: Path, target_date: str):
+    """Programme du jour (page_N.json). None si la 1re page a échoué."""
     cache_dir.mkdir(parents=True, exist_ok=True)
-
-    print(f"\n⚽ {sport.capitalize()} — date: {target_date}")
-
     page = 1
     total_tournaments = 0
     while True:
@@ -1841,13 +1939,13 @@ def fetch_sport_scheduled(driver: webdriver.Chrome, sport: str, target_date: str
         if data is None:
             print(f"  ❌ Échec page {page}", file=sys.stderr)
             if page == 1:
-                return False
+                return None
             break
 
         if "error" in data:
             print(f"  ⚠️  Erreur API page {page}: {data['error']}")
             if page == 1:
-                return False
+                return None
             # Write negative cache so PHP skips this page
             neg = {"_negative_cache": True, "error": data["error"], "fetched_at": datetime.now().isoformat()}
             (cache_dir / f"page_{page}.json").write_text(json.dumps(neg, ensure_ascii=False))
@@ -1868,6 +1966,24 @@ def fetch_sport_scheduled(driver: webdriver.Chrome, sport: str, target_date: str
         _polite_sleep((1.2, 2.2))
 
     print(f"  📊 Total: {total_tournaments} tournois sur {page} page(s)")
+    return total_tournaments
+
+
+def fetch_sport_scheduled(driver: webdriver.Chrome, sport: str, target_date: str, fetch_players: bool = True,
+                          matches_only: bool = False, max_age: float = None) -> bool:
+    """Retourne False si la 1re page du programme n'a pas pu être récupérée
+    (403 anti-bot, extension muette...) : rien d'exploitable, main() sort alors
+    en erreur au lieu d'annoncer un fetch réussi avec 0 tournoi."""
+    cfg = SPORTS_CONFIG[sport]
+    slug = cfg["sport_slug"]
+    cache_subdir = cfg["cache_subdir"]
+    cache_dir = STORAGE_BASE / cache_subdir / target_date
+    cache_dir.mkdir(parents=True, exist_ok=True)
+
+    print(f"\n⚽ {sport.capitalize()} — date: {target_date}")
+
+    if _fetch_schedule_pages(driver, slug, cache_dir, target_date) is None:
+        return False
 
     # Fetch featured-events + standings for all unique tournaments via Chrome
     unique_ids = extract_unique_tournament_ids(cache_dir)
@@ -1875,7 +1991,9 @@ def fetch_sport_scheduled(driver: webdriver.Chrome, sport: str, target_date: str
         # Matchs du jour EN PREMIER : c'est ce qui presse, et ils peuvent être
         # envoyés en prod sans attendre les classements (15 à 25 min au foot).
         # Lus par ImportsMatchesFromCache.php pour peupler la table matches.
-        fetch_generic_scheduled_events(driver, cache_dir, unique_ids, target_date, sport)
+        fetch_generic_scheduled_events(driver, cache_dir, unique_ids, target_date, sport, max_age)
+        if matches_only:
+            return True
         fetch_sport_standings(driver, cache_dir, unique_ids)
 
         # Logos des équipes apparaissant dans les matchs du jour (mêmes contraintes
@@ -1894,6 +2012,151 @@ def fetch_sport_scheduled(driver: webdriver.Chrome, sport: str, target_date: str
         player_ids = extract_player_ids_from_team_players_files(cache_dir)
         fetch_player_images(driver, cache_dir, player_ids, sport)
 
+    return True
+
+
+# id des sports dans notre base (table sports)
+DB_SPORT_IDS = {"football": 3, "basketball": 4, "rugby": 5, "handball": 8, "ice-hockey": 9,
+                "baseball": 10, "volleyball": 13, "futsal": 17}
+SEASON_MAX_PAGES = 80
+
+
+def _fetch_season_calendar(driver, cache_dir: Path, uid, name: str, season) -> str:
+    """Tous les matchs restants de la saison (events/next, 30 par page) dans
+    season_events_{uid}.json. Retourne 'ok', 'vide' ou 'échec'."""
+    if not season:
+        data, status = fetch_json(driver, f"https://www.sofascore.com/api/v1/unique-tournament/{uid}/seasons", with_status=True)
+        _polite_sleep((0.7, 1.4))
+        seasons = (data or {}).get("seasons") or []
+        if not seasons:
+            return "vide" if status in (200, 404) else "échec"
+        season = seasons[0]
+    events = {}
+    for page in range(SEASON_MAX_PAGES):
+        data, status = fetch_json(driver, f"https://www.sofascore.com/api/v1/unique-tournament/{uid}/season/{season['id']}/events/next/{page}", with_status=True)
+        _polite_sleep((0.7, 1.4))
+        if not data or "events" not in data:
+            if status != 404:
+                return "échec"  # rien d'écrit : ligue relue au prochain run
+            break
+        for e in data["events"]:
+            t = e.get("tournament") or {}
+            # Seulement ce que lit ImportsMatchesFromCache (fichier 10 fois plus léger).
+            events[e["id"]] = {
+                "id": e["id"], "slug": e.get("slug"), "customId": e.get("customId"),
+                "startTimestamp": e.get("startTimestamp"), "status": {"type": (e.get("status") or {}).get("type")},
+                "season": {"id": season["id"]},
+                "tournament": {"id": t.get("id"), "name": t.get("name"),
+                               "uniqueTournament": {k: (t.get("uniqueTournament") or {}).get(k) for k in ("id", "name")}},
+                "homeTeam": {k: (e.get("homeTeam") or {}).get(k) for k in ("id", "name")},
+                "awayTeam": {k: (e.get("awayTeam") or {}).get(k) for k in ("id", "name")},
+            }
+        if not data.get("hasNextPage"):
+            break
+    if not events:
+        return "vide"
+    (cache_dir / f"season_events_{uid}.json").write_text(json.dumps({"events": list(events.values())}, ensure_ascii=False))
+    print(f"    {name} — {len(events)} matchs à venir")
+    return "ok"
+
+
+def _window_matches(driver, sport: str, dates: list, memory: "ReadMemory") -> bool:
+    """dates = aujourd'hui, demain, puis les jours suivants. Aujourd'hui et demain
+    sont toujours relus (horaires, reports) ; les suivants ne servent qu'à
+    découvrir les ligues, dont on lit une fois par semaine tout le calendrier."""
+    cfg = SPORTS_CONFIG[sport]
+    root = STORAGE_BASE / cfg["cache_subdir"]
+    ok = True
+    tournaments, seasons = {}, {}
+    for n, d in enumerate(dates):
+        if n < 2:
+            # < 3 h : reprise d'un run interrompu, sinon relecture.
+            ok = fetch_sport_scheduled(driver, sport, d, matches_only=True, max_age=3 * 3600) and ok
+        elif not memory.recent("pages", d):
+            if _fetch_schedule_pages(driver, cfg["sport_slug"], root / d, d) is None:
+                ok = False
+                continue
+            memory.mark("pages", d)
+        found = extract_unique_tournament_ids(root / d)
+        tournaments.update(found)
+        for uid in found:
+            season = _season_from_events(root / d, uid)
+            if season:
+                seasons[uid] = season
+
+    # Avant l'import : une ligue créée prend son logo dans le cache.
+    fetch_league_logos(None, root / dates[0], tournaments, sport)
+
+    todo = [u for u in tournaments if not memory.recent("seasons", u)]
+    print(f"\n🗓️  {sport} — calendrier complet de {len(todo)} ligue(s) (sur {len(tournaments)}, les autres lues depuis < 7 jours)")
+    failures = 0
+    for i, uid in enumerate(todo, 1):
+        print(f"  [{i}/{len(todo)}] {tournaments[uid]}")
+        result = _fetch_season_calendar(driver, root / dates[0], uid, tournaments[uid], seasons.get(uid))
+        if result == "échec":
+            failures += 1
+            print("    ⚠️ échec, sera relu au prochain run")
+            if failures >= 8:
+                print("  ⛔ 8 échecs d'affilée — arrêt, le reste au prochain run", file=sys.stderr)
+                ok = False
+                break
+            continue
+        failures = 0
+        memory.mark("seasons", uid)
+    return ok
+
+
+def _window_players(driver, sport: str, dates: list, memory: "ReadMemory", max_squads: int) -> None:
+    """Classements des ligues d'aujourd'hui et demain, puis effectifs des équipes
+    qui jouent dans les 7 jours (d'après la prod), pas relus depuis 7 jours."""
+    root = STORAGE_BASE / SPORTS_CONFIG[sport]["cache_subdir"]
+    for d in dates[:2]:
+        with_events = {u: n for u, n in extract_unique_tournament_ids(root / d).items() if _season_from_events(root / d, u)}
+        fetch_sport_standings(driver, root / d, with_events, memory)
+
+
+    # Une requête par jour, pour garder l'ordre : les matchs les plus proches d'abord.
+    teams = {}
+    for d in dates:
+        for side in (1, 2):
+            for t in sorted(_fetch_sofascore_ids_via_ssh(
+                    f"SELECT DISTINCT team_{side}_sofascore_id FROM matches WHERE sport_id={DB_SPORT_IDS[sport]} "
+                    f"AND match_start_date='{d}' AND team_{side}_sofascore_id IS NOT NULL", f"les équipes du {d}")):
+                teams.setdefault(t, str(t))
+    print(f"\n  🧑 {sport} — {len(teams)} équipes jouent du {dates[0]} au {dates[-1]}")
+    fetch_team_players(driver, root / dates[0], teams, sport, memory, max_squads)
+
+
+def _window_images(sport: str, dates: list) -> None:
+    """Logos et photos qui manquent encore en prod, sans Chrome."""
+    root = STORAGE_BASE / SPORTS_CONFIG[sport]["cache_subdir"] / dates[0]
+    root.mkdir(parents=True, exist_ok=True)
+    sid = DB_SPORT_IDS[sport]
+    no_img = "IFNULL({}.img,'') NOT LIKE '{}/%'"
+    teams = set()
+    for side in (1, 2):
+        teams |= _fetch_sofascore_ids_via_ssh(
+            f"SELECT DISTINCT t.sofascore_id FROM matches m JOIN teams t ON t.sofascore_id=m.team_{side}_sofascore_id "
+            f"WHERE m.sport_id={sid} AND m.match_start_date>='{dates[0]}' AND " + no_img.format("t", "team_logos"),
+            "les équipes sans logo")
+    (root / "team_logos").mkdir(exist_ok=True)
+    _fetch_logos("team", teams, lambda i: root / "team_logos" / f"{i}.png", set(), f"équipes {sport}")
+    players = _fetch_sofascore_ids_via_ssh(
+        "SELECT p.sofascore_id FROM players p JOIN teams t ON t.id=p.team_id JOIN leagues l ON l.id=t.league_id "
+        f"WHERE l.sport_id={sid} AND p.sofascore_id IS NOT NULL AND " + no_img.format("p", "player_images"),
+        "les joueurs sans photo")
+    fetch_player_images(None, root, {p: str(p) for p in players}, sport)
+
+
+def fetch_window(driver, sport: str, dates: list, phase: str, max_squads: int) -> bool:
+    """Import continu (import_window.sh), en trois étapes : matches, players, images."""
+    memory = ReadMemory(sport)
+    if phase == "matches":
+        return _window_matches(driver, sport, dates, memory)
+    if phase == "players":
+        _window_players(driver, sport, dates, memory, max_squads)
+    else:
+        _window_images(sport, dates)
     return True
 
 
@@ -2097,9 +2360,16 @@ def main():
     parser.add_argument("--player-images-only", action="store_true",
                         help="Seulement les photos des joueurs des effectifs déjà en cache, "
                              "en direct sur le CDN (ni Chrome ni extension)")
+    parser.add_argument("--dates", default="",
+                        help="Import sur plusieurs jours : dates séparées par des virgules (voir import_window.sh)")
+    parser.add_argument("--phase", choices=["matches", "players", "images"], default="matches",
+                        help="Avec --dates : étape de l'import continu")
+    parser.add_argument("--max-squads", type=int, default=0,
+                        help="Avec --phase players : nombre max d'effectifs lus par sport (0 = tous)")
     args = parser.parse_args()
 
     target_date = args.date
+    window_dates = [d for d in args.dates.split(",") if d]
     sports_to_fetch = list(SPORTS_CONFIG.keys()) if args.sport == "all" else [args.sport]
 
     for sp in sports_to_fetch:
@@ -2108,6 +2378,12 @@ def main():
             sys.exit(1)
 
     print(f"🚀 fetch_sofascore_cache.py — sport(s): {sports_to_fetch}, date: {target_date}, transport: {args.transport}")
+
+    if window_dates and args.phase == "images":  # CDN direct, sans Chrome
+        for sp in sports_to_fetch:
+            fetch_window(None, sp, window_dates, "images", 0)
+        print("\n✅ Images terminées.")
+        return
 
     if args.player_images_only:
         for sp in sports_to_fetch:
@@ -2140,6 +2416,9 @@ def main():
             cfg = SPORTS_CONFIG[sport]
             if cfg["mode"] == "live_featured":
                 fetch_tennis(driver, target_date)
+            elif window_dates:
+                if not fetch_window(driver, sport, window_dates, args.phase, args.max_squads):
+                    failed_sports.append(sport)
             elif not fetch_sport_scheduled(driver, sport, target_date, fetch_players=not args.skip_players):
                 failed_sports.append(sport)
 

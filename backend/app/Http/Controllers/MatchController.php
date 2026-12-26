@@ -28,13 +28,17 @@ class MatchController extends Controller
         $sort = $request->get('sort');
 
         $query = DB::table('matches as m')
-            ->leftJoin('teams as t1', 't1.sofascore_id', '=', 'm.team_1_sofascore_id')
-            ->leftJoin('teams as t2', 't2.sofascore_id', '=', 'm.team_2_sofascore_id')
-            ->leftJoin('leagues as l', 'l.sofascore_id', '=', 'm.tournament_sofascore_id')
+            // Une seule ligne par match, même si une équipe ou une ligue existe
+            // en double en base (même sofascore_id).
+            ->leftJoin('teams as t1', fn ($j) => $j->on('t1.id', '=', DB::raw('(SELECT MIN(x.id) FROM teams x WHERE x.sofascore_id = m.team_1_sofascore_id)')))
+            ->leftJoin('teams as t2', fn ($j) => $j->on('t2.id', '=', DB::raw('(SELECT MIN(x.id) FROM teams x WHERE x.sofascore_id = m.team_2_sofascore_id)')))
+            ->leftJoin('leagues as l', fn ($j) => $j->on('l.id', '=', DB::raw('(SELECT MIN(x.id) FROM leagues x WHERE x.sofascore_id = m.tournament_sofascore_id)')))
             ->leftJoin('countries as c', 'c.id', '=', 'l.country_id')
             ->leftJoin('sports as s', 's.id', '=', 'm.sport_id')
             ->leftJoin('tennis_match_tightness_scores as tts', 'tts.event_id', '=', 'm.event_id')
-            ->where('m.match_start_date', $date);
+            ->where('m.match_start_date', $date)
+            // Reportés, annulés ou déplacés : pas joués ce jour-là.
+            ->where(fn ($q) => $q->whereNull('m.status')->orWhereNotIn('m.status', ['postponed', 'canceled', 'moved']));
 
         if ($sportId) {
             $query->where('m.sport_id', $sportId);
