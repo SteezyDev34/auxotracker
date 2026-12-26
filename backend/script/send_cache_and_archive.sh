@@ -8,7 +8,7 @@ set -euo pipefail
 # Si aucun target fourni, le script détecte les répertoires top-level
 # sous storage/app/sofascore_cache/ et les archive séparément.
 
-PROJECT_DIR="${PROJECT_DIR:-/Volumes/WORKSPACE/NEW BET TRACKER/backend}"
+PROJECT_DIR="${PROJECT_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 CACHE_ROOT="${CACHE_ROOT:-$PROJECT_DIR/storage/app/sofascore_cache}"
 LOCK_DIR="${LOCK_DIR:-$PROJECT_DIR/.locks}"
 APP_SERVICE="${APP_SERVICE:-web}"
@@ -92,14 +92,60 @@ done
 
 # Exécuter la commande de sync (SYNC_CMD ou ljdsync)
 echo "$(date) : 📤 Exécution de la commande de synchronisation" 2>&1 | tee -a "$LOG"
+# ljdsync : wrapper rsync qui lit $PROJECT_DIR/.dploycnf et applique
+# .rsync_excludes (markers, metadata/, *.meta, *.cache, archives/, etc.).
+# Versionné dans backend/ljdsync — pris en priorité sur une install système.
+# Doit tourner depuis $PROJECT_DIR (il lit .dploycnf dans le dossier courant).
+LJDSYNC="$PROJECT_DIR/ljdsync"
+if [[ ! -x "$LJDSYNC" ]]; then
+    LJDSYNC="$(command -v ljdsync || true)"
+fi
+
+# Le statut réel de la commande doit être capturé AVANT tout `|| true` :
+# l'ancien `cmd | tee || true; SYNC_EXIT=${PIPESTATUS[0]}` lisait le statut
+# de `true` (toujours 0), donc un sync en échec (ex: ljdsync introuvable)
+# passait pour réussi et l'archivage final déplaçait des données jamais
+# envoyées en prod.
+set +e
 if [[ -n "${SYNC_CMD:-}" ]]; then
     echo "$(date) : Utilisation de SYNC_CMD='$SYNC_CMD'" 2>&1 | tee -a "$LOG"
-    eval "$SYNC_CMD" 2>&1 | tee -a "$LOG" || true
-    SYNC_EXIT=${PIPESTATUS[0]:-${?}}
+    eval "$SYNC_CMD" 2>&1 | tee -a "$LOG"
+    SYNC_EXIT=${PIPESTATUS[0]}
+elif [[ "${SYNC_FULL:-0}" != "1" && -f "$PROJECT_DIR/.dploycnf" && -f "$PROJECT_DIR/.rsync_excludes" ]]; then
+    # Par défaut : même rsync que ljdsync (même .dploycnf, même
+    # .rsync_excludes, mêmes options), mais LIMITÉ à storage/app/sofascore_cache.
+    # ljdsync seul envoie tout backend/ (code PHP compris, y compris des
+    # changements non commités) — un sync de cache ne doit jamais déployer de
+    # code. Les --exclude-from passent en premier : un fichier exclu
+    # (metadata/, *.meta, *.cache, archives/, markers...) le reste.
+    # SYNC_FULL=1 pour retrouver le ljdsync complet.
+    # Targets passés en argument : seuls ces dossiers partent (un import
+    # basket n'envoie pas les restes de cache tennis).
+    CACHE_INCLUDES=(--include='storage/app/sofascore_cache/***')
+    if [ "$#" -gt 0 ]; then
+        CACHE_INCLUDES=(--include='storage/app/sofascore_cache/')
+        for t in "$@"; do CACHE_INCLUDES+=(--include="storage/app/sofascore_cache/$t/***"); done
+    fi
+    (
+      cd "$PROJECT_DIR"
+      rv() { grep "^$1=" .dploycnf | head -1 | cut -d= -f2- | tr -d '"'; }
+      R_LOGIN=$(rv LOGIN); R_SERVER=$(rv SERVER); R_DIR=$(rv REMOTEDIR); R_OPTS=$(rv OPTIONS)
+      # --no-perms (APRÈS R_OPTS, qui contient -p) : le projet est sur un SSD
+      # exFAT où tout est en 700. Copier ces droits sur ./ a rendu l'API
+      # inaccessible au serveur web le 2026-12-26 (403, affiché comme erreur CORS).
+      rsync ${R_OPTS:--arvp} --no-perms --no-owner --no-group -e "ssh -o BatchMode=yes" --exclude-from=.rsync_excludes \
+        --include='storage/' --include='storage/app/' "${CACHE_INCLUDES[@]}" \
+        --exclude='*' ./ "$R_LOGIN@$R_SERVER:$R_DIR"
+    ) 2>&1 | tee -a "$LOG"
+    SYNC_EXIT=${PIPESTATUS[0]}
+elif [[ -n "$LJDSYNC" ]]; then
+    (cd "$PROJECT_DIR" && TERM="${TERM:-dumb}" bash "$LJDSYNC") 2>&1 | tee -a "$LOG"
+    SYNC_EXIT=${PIPESTATUS[0]}
 else
-    ljdsync 2>&1 | tee -a "$LOG" || true
-    SYNC_EXIT=${PIPESTATUS[0]:-${?}}
+    echo "$(date) : ❌ ljdsync introuvable ($PROJECT_DIR/ljdsync ni dans le PATH)" 2>&1 | tee -a "$LOG"
+    SYNC_EXIT=127
 fi
+set -e
 
 # Restaurer les markers
 echo "$(date) : 🔓 Restauration des markers locaux depuis $MARKER_TMP_DIR" 2>&1 | tee -a "$LOG"

@@ -157,8 +157,14 @@ bootstrap/cache/
 
 
 # Logos publics — les IDs BDD diffèrent entre local et prod, le serveur génère les siens via import-from-cache
-storage/app/public/team_logos/
-storage/app/public/league_logos/
+# Tout storage/app/public/ est exclu : les photos joueurs (player_images/) et tout
+# autre dossier d'images absent du Mac seraient sinon SUPPRIMÉS en prod par le
+# `rsync --delete` de deploy-o2switch.sh.
+storage/app/public/
+
+# Fichiers propres au serveur, absents en local
+public/.well-known/
+database/*.sqlite
 
 # Fichiers CI/CD et Docker (non utilisés sur o2switch)
 docker/

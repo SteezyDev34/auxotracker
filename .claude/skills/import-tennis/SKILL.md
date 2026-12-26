@@ -1,6 +1,6 @@
 ---
 name: import-tennis
-description: Cycle complet d'import Tennis 🎾 — fetch Sofascore, sync + import prod automatique par lots, BDD locale (MAMP) rafraîchie depuis un dump prod en fin de run.
+description: Cycle complet d'import Tennis 🎾 — fetch Sofascore, sync + import prod automatique par lots, BDD locale (Docker) rafraîchie depuis un dump prod en fin de run.
 ---
 
 # Import Tennis 🎾 — Cycle complet
@@ -10,7 +10,7 @@ Depuis le 2026-10-15, **tout le cycle est automatisé dans un seul run** (`cache
 Ce qui se passe pendant le run, automatiquement :
 1. Fetch Sofascore (cache local des matchs/joueurs/stats/H2H/point-by-point).
 2. Tous les `MATCH_BATCH_SIZE` matchs : sync du cache vers prod (`send_cache_and_archive.sh`) puis, **sur prod** via SSH, `tennis:import-from-schedule --offline` (génère les matchs du jour) + `tennis:import-from-cache --force --download-images --download-logos` + `tennis:compute-tightness-scores --force`. Prod est donc à jour en continu pendant tout le run.
-3. Flush final : sync + archivage, puis **BDD locale (MAMP) entièrement rafraîchie depuis un dump de prod** (`refresh_local_db_from_prod()` — mysqldump sur prod via SSH, téléchargé, importé dans MySQL local sur le port `8889`). La BDD locale devient donc une copie exacte de prod une fois le run terminé, sans jamais être alimentée incrémentalement en local pendant le run (plus simple, prod étant déjà la seule source de vérité).
+3. Flush final : sync + archivage, puis **BDD locale (Docker) entièrement rafraîchie depuis un dump de prod** (`refresh_local_db_from_prod()` → `scripts/sync-prod-to-local.sh` : mariadb-dump sur prod via SSH, importé dans le conteneur `db` de `docker-compose.local.yml` (port hôte `3307`), plus rsync des images `storage/app/public`). La BDD locale devient donc une copie exacte de prod une fois le run terminé, sans jamais être alimentée incrémentalement en local pendant le run (plus simple, prod étant déjà la seule source de vérité).
 
 Docker local n'est plus un blocage même s'il est cassé : `cache_tennis.sh` détecte si son daemon répond réellement (`docker info`, pas juste la présence du binaire) et bascule sur PHP natif sinon — mais ça ne concerne plus que des commandes ponctuelles, l'essentiel tourne côté prod.
 
@@ -29,7 +29,7 @@ Une fois le choix fait, exporter `TENNIS_TRANSPORT=extension` ou `TENNIS_TRANSPO
 
 ### 1. Lancer le cycle complet
 ```bash
-cd "/Volumes/WORKSPACE/NEW BET TRACKER/backend"
+cd "/Users/steezy/Projets/auxotracker/backend"
 TENNIS_FORCE=1 TENNIS_TRANSPORT=extension bash script/cache_tennis.sh 2>&1 | tail -20
 # ou : TENNIS_TRANSPORT=selenium bash script/cache_tennis.sh
 ```
@@ -44,7 +44,7 @@ Show a summary: leagues, matches, players created/updated (prod), tightness scor
 - Le code PHP de prod (o2switch) n'est PAS redéployé par ce skill — seuls les fichiers de cache sont synchronisés. Si des changements de code/migrations ont été faits en local (ex: nouvelles colonnes), ils ne sont pas automatiquement présents sur prod tant qu'un déploiement de code (`deploy-o2switch.sh`/`deploy-production.sh` + `php artisan migrate --force` sur prod) n'a pas été fait séparément.
 - Si le run est interrompu avant la fin (Ctrl+C, crash), la BDD locale ne sera PAS rafraîchie (ça n'arrive qu'au flush final) — relancer le run, ou rafraîchir manuellement :
   ```bash
-  cd "/Volumes/WORKSPACE/NEW BET TRACKER/backend/script"
+  cd "/Users/steezy/Projets/auxotracker/backend/script"
   /usr/bin/python3 -c "import fetch_sofascore_cache as f; f.refresh_local_db_from_prod()"
   ```
-- MAMP doit être démarré (MySQL sur le port `8889`) pour que ce rafraîchissement fonctionne — sinon il échoue proprement (message d'erreur, pas de crash) et la BDD locale reste simplement pas à jour jusqu'au prochain run réussi.
+- Docker doit tourner (stack `docker-compose.local.yml`, conteneur `db`) pour que ce rafraîchissement fonctionne — sinon il échoue proprement (message d'erreur, pas de crash) et la BDD locale reste simplement pas à jour jusqu'au prochain run réussi.

@@ -142,6 +142,18 @@ const router = createRouter({
           meta: { requiresAuth: true, requiresRole: ["admin", "superadmin"] },
         },
         {
+          path: "/gestion/equipes",
+          name: "gestionEquipes",
+          component: () => import("@/views/admin/teams.vue"),
+          meta: { requiresAuth: true, requiresRole: ["admin", "superadmin"] },
+        },
+        {
+          path: "/gestion/joueurs",
+          name: "gestionJoueurs",
+          component: () => import("@/views/admin/players.vue"),
+          meta: { requiresAuth: true, requiresRole: ["admin", "superadmin"] },
+        },
+        {
           path: "/admin/logs",
           name: "adminLogs",
           component: () => import("@/views/admin/AdminLogs.vue"),

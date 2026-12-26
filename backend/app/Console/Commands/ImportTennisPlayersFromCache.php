@@ -635,7 +635,7 @@ class ImportTennisPlayersFromCache extends Command
             $cacheLogoPath = $this->cacheDirectory . '/players/logos/' . $sofascoreId . '.png';
 
             // Vérifier si le logo existe dans le cache
-            if (!file_exists($cacheLogoPath)) {
+            if (!\App\Services\TeamLogoService::isRealImageFile($cacheLogoPath)) {
                 $this->line("⚠️ Logo non trouvé dans le cache pour: {$playerName} (ID: {$sofascoreId})");
                 $this->stats['images_missing']++;
                 Log::warning('player_logo_missing_in_cache', [
@@ -656,7 +656,7 @@ class ImportTennisPlayersFromCache extends Command
             }
 
             // Vérifier si le logo existe déjà dans la destination
-            if (file_exists($destinationPath) && !$force) {
+            if (\App\Services\TeamLogoService::isRealImageFile($destinationPath) && !$force) {
                 $this->line("⏭️ Logo déjà présent pour: {$playerName} (team_id: {$team->id})");
                 $this->stats['images_skipped']++;
                 Log::info('player_logo_skip_destination_exists', [

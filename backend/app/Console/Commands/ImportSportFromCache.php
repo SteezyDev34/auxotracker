@@ -101,6 +101,9 @@ class ImportSportFromCache extends Command
     private array $sportConfig;
     private string $sportSlug;
 
+    /** sofascore_id des équipes dont l'effectif a déjà été importé pendant ce run. */
+    private array $teamsWithPlayersImported = [];
+
     private array $stats = [
         'pages_loaded' => 0,
         'tournaments_processed' => 0,
@@ -206,6 +209,10 @@ class ImportSportFromCache extends Command
             $this->processScheduledTournament($tournamentData, $sport, $force, $importTeams, $downloadLogos);
         }
         $this->newLine();
+
+        if ($importTeams) {
+            $this->importPlayersForRemainingTeams($downloadLogos);
+        }
 
         $this->displayStats();
         return Command::SUCCESS;
@@ -766,6 +773,26 @@ class ImportSportFromCache extends Command
     // ─── PLAYERS FROM CACHE ─────────────────────────────────────────────
 
     /**
+     * Joueurs des équipes du jour absentes de tout classement (coupes, amicaux,
+     * sélections...) : elles sont créées par l'import des matchs mais jamais
+     * vues par processTeam, qui ne parcourt que les standings.
+     */
+    private function importPlayersForRemainingTeams(bool $downloadImages): void
+    {
+        foreach (glob($this->cacheDirectory . '/team_players/*.json') ?: [] as $file) {
+            $sofascoreId = basename($file, '.json');
+            if (!ctype_digit($sofascoreId) || isset($this->teamsWithPlayersImported[(int) $sofascoreId])) {
+                continue;
+            }
+            $team = Team::where('sofascore_id', (int) $sofascoreId)->first();
+            if ($team) {
+                $this->line("👥 Effectif hors classement: {$team->name}");
+                $this->importPlayersForTeam($team, $downloadImages);
+            }
+        }
+    }
+
+    /**
      * Importe l'effectif complet d'une équipe depuis le cache
      * team_players/{sofascoreId}.json (fetch navigateur fait en Phase 1 par
      * fetch_sofascore_cache.py via team/{id}/players — aucun appel API depuis
@@ -783,9 +810,11 @@ class ImportSportFromCache extends Command
      */
     private function importPlayersForTeam(Team $team, bool $downloadImages): void
     {
-        if (!$team->sofascore_id) {
+        // Une équipe présente dans plusieurs ligues n'est traitée qu'une fois.
+        if (!$team->sofascore_id || isset($this->teamsWithPlayersImported[(int) $team->sofascore_id])) {
             return;
         }
+        $this->teamsWithPlayersImported[(int) $team->sofascore_id] = true;
 
         $cacheFile = $this->cacheDirectory . '/team_players/' . $team->sofascore_id . '.json';
         $cached = $this->readCache($cacheFile);
@@ -825,6 +854,15 @@ class ImportSportFromCache extends Command
             }
 
             $this->stats['players_processed']++;
+
+            // players.slug est unique : un homonyme (ou un doublon Sofascore du
+            // même joueur) reçoit un slug suffixé au lieu d'être refusé.
+            $slugTaken = Player::where('slug', $slug)
+                ->where(fn ($q) => $q->where('sofascore_id', '!=', $sofascoreId)->orWhereNull('sofascore_id'))
+                ->exists();
+            if ($slugTaken) {
+                $slug .= '-' . $sofascoreId;
+            }
 
             $attributes = [
                 'name' => $name,

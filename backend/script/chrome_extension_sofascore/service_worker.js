@@ -178,6 +178,32 @@ async function navigateAndRead(tabId, url) {
   return await sendToTab(tabId, { action: 'page_read' });
 }
 
+// Essaie d'abord un fetch() depuis la page (rapide : pas de chargement de
+// document), et ne retombe sur la navigation réelle (navigateAndRead, lente
+// mais jamais bloquée) que si l'anti-bot répond 403. Après un 403, on reste en
+// mode navigation pendant FETCH_BLOCKED_COOLDOWN_MS pour ne pas doubler chaque
+// requête ni s'enfoncer dans le score anti-bot à coups de fetch refusés.
+const FETCH_BLOCKED_COOLDOWN_MS = 10 * 60 * 1000;
+let fetchBlockedUntil = 0;
+
+async function fetchThenNavigate(tabId, url) {
+  if (Date.now() >= fetchBlockedUntil) {
+    try {
+      const r = await sendToTab(tabId, { action: 'page_fetch', url });
+      if (r && r.status !== 403 && r.status !== null && r.status !== undefined) {
+        return r;
+      }
+      if (r && r.status === 403) {
+        fetchBlockedUntil = Date.now() + FETCH_BLOCKED_COOLDOWN_MS;
+        console.warn('[Bridge] fetch() 403 — repli navigation pendant 10 min');
+      }
+    } catch (e) {
+      console.warn('[Bridge] fetch() en échec, repli navigation:', e);
+    }
+  }
+  return await navigateAndRead(tabId, url);
+}
+
 // Espacement minimum garanti entre deux requêtes API, quel que soit le délai
 // naturel côté Python (traitement/calcul) — évite un burst si le script tourne
 // vite (ex: beaucoup de cache hits d'affilée puis plusieurs vrais fetch coup
@@ -197,11 +223,16 @@ async function handleMessage(msg) {
 
   try {
     let result;
-    if (new URL(url).hostname === 'api.sofascore.com') {
+    // img.sofascore.com (CDN de repli quand api.sofascore.com renvoie un PNG
+    // placeholder 1x1) passe aussi en fetch direct : naviguer l'onglet vers ce
+    // domaine le sortait de www.sofascore.com, getSofascoreTab() ne le
+    // reconnaissait plus et ouvrait un nouvel onglet à chaque image.
+    const host = new URL(url).hostname;
+    if (host === 'api.sofascore.com' || host === 'img.sofascore.com') {
       result = await fetchDirect(url);
     } else {
       const tabId = await getSofascoreTab();
-      result = await navigateAndRead(tabId, url);
+      result = await fetchThenNavigate(tabId, url);
     }
     send({ req_id, ...result });
   } catch (e) {

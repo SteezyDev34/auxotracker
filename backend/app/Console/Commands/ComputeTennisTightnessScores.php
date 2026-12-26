@@ -120,6 +120,16 @@ class ComputeTennisTightnessScores extends Command
                     'prob_hold_in_set' => $result['prob_hold_in_set'],
                     'prob_break_in_set' => $result['prob_break_in_set'],
                     'prob_030' => $result['prob_030'],
+                    'prob_lost_030_1' => $result['prob_lost_030_1'],
+                    'prob_lost_030_2' => $result['prob_lost_030_2'],
+                    'prob_lost_030_1_in_set' => $result['prob_lost_030_1_in_set'],
+                    'prob_lost_030_2_in_set' => $result['prob_lost_030_2_in_set'],
+                    'prob_3p_400_in_set' => $result['prob_3p_400_in_set'],
+                    'prob_3p_3015_in_set' => $result['prob_3p_3015_in_set'],
+                    'prob_3p_1530_in_set' => $result['prob_3p_1530_in_set'],
+                    'prob_3p_040_in_set' => $result['prob_3p_040_in_set'],
+                    'prob_reach_4015_in_set' => $result['prob_reach_4015_in_set'],
+                    'prob_reach_1540_in_set' => $result['prob_reach_1540_in_set'],
                     'prob_server_loss1' => $result['prob_server_loss1'],
                     'prob_server_loss2' => $result['prob_server_loss2'],
                     'computed_at' => now(),
@@ -236,8 +246,18 @@ class ComputeTennisTightnessScores extends Command
             'edge_break' => $this->computeEdge($set1Probs['prob_break'] ?? null, self::MARKET_ODDS['break']),
             'prob_hold_in_set' => $set1Probs['prob_hold_in_set'] ?? null,
             'prob_break_in_set' => $set1Probs['prob_break_in_set'] ?? null,
-            // Pas de cote de référence confirmée pour ce marché -> pas d'edge.
+            // Pas de cote de référence confirmée pour ces marchés -> pas d'edge.
             'prob_030' => $set1Probs['prob_030'] ?? null,
+            'prob_lost_030_1' => $set1Probs['prob_lost_030_1'] ?? null,
+            'prob_lost_030_2' => $set1Probs['prob_lost_030_2'] ?? null,
+            'prob_lost_030_1_in_set' => $set1Probs['prob_lost_030_1_in_set'] ?? null,
+            'prob_lost_030_2_in_set' => $set1Probs['prob_lost_030_2_in_set'] ?? null,
+            'prob_3p_400_in_set' => $set1Probs['prob_3p_400_in_set'] ?? null,
+            'prob_3p_3015_in_set' => $set1Probs['prob_3p_3015_in_set'] ?? null,
+            'prob_3p_1530_in_set' => $set1Probs['prob_3p_1530_in_set'] ?? null,
+            'prob_3p_040_in_set' => $set1Probs['prob_3p_040_in_set'] ?? null,
+            'prob_reach_4015_in_set' => $set1Probs['prob_reach_4015_in_set'] ?? null,
+            'prob_reach_1540_in_set' => $set1Probs['prob_reach_1540_in_set'] ?? null,
             'prob_server_loss1' => $set1Probs['prob_team1_server_loss'] ?? null,
             'prob_server_loss2' => $set1Probs['prob_team2_server_loss'] ?? null,
         ];
@@ -354,15 +374,25 @@ class ComputeTennisTightnessScores extends Command
             $result['prob_lost_serve1_in_set'] = $rLost1 !== null ? round($rLost1 * 100, 2) : null;
             $result['prob_lost_serve2_in_set'] = $rLost2 !== null ? round($rLost2 * 100, 2) : null;
 
-            // hold/break/030 n'ont pas (encore) d'historique point-by-point
-            // agrégé — toujours théorique, même quand le reste du match utilise
-            // l'empirique (comme prob_server_loss_to_love déjà).
+            // hold/break/030 et marchés 3P/reach n'ont pas (encore)
+            // d'historique point-by-point agrégé — toujours théoriques, même
+            // quand le reste du match utilise l'empirique.
             $theoretical = $this->set1ProbabilitiesFromTheoreticalModel($statA, $statB);
-            $result['prob_hold'] = $theoretical['prob_hold'];
-            $result['prob_break'] = $theoretical['prob_break'];
-            $result['prob_hold_in_set'] = $theoretical['prob_hold_in_set'];
-            $result['prob_break_in_set'] = $theoretical['prob_break_in_set'];
-            $result['prob_030'] = $theoretical['prob_030'];
+            $result['prob_hold']          = $theoretical['prob_hold'];
+            $result['prob_break']         = $theoretical['prob_break'];
+            $result['prob_hold_in_set']   = $theoretical['prob_hold_in_set'];
+            $result['prob_break_in_set']  = $theoretical['prob_break_in_set'];
+            $result['prob_030']           = $theoretical['prob_030'];
+            $result['prob_lost_030_1']    = $theoretical['prob_lost_030_1'];
+            $result['prob_lost_030_2']    = $theoretical['prob_lost_030_2'];
+            $result['prob_lost_030_1_in_set'] = $theoretical['prob_lost_030_1_in_set'];
+            $result['prob_lost_030_2_in_set'] = $theoretical['prob_lost_030_2_in_set'];
+            $result['prob_3p_400_in_set']  = $theoretical['prob_3p_400_in_set'];
+            $result['prob_3p_3015_in_set'] = $theoretical['prob_3p_3015_in_set'];
+            $result['prob_3p_1530_in_set'] = $theoretical['prob_3p_1530_in_set'];
+            $result['prob_3p_040_in_set']  = $theoretical['prob_3p_040_in_set'];
+            $result['prob_reach_4015_in_set'] = $theoretical['prob_reach_4015_in_set'];
+            $result['prob_reach_1540_in_set'] = $theoretical['prob_reach_1540_in_set'];
 
             return $result;
         }
@@ -496,6 +526,11 @@ class ComputeTennisTightnessScores extends Command
                 'prob_15a' => null, 'prob_30a' => null, 'prob_40a' => null,
                 'prob_30love' => null, 'prob_g40_0' => null, 'prob_g40_15' => null, 'prob_g40_30' => null,
                 'prob_server_loss_to_love' => null, 'prob_030' => null,
+                'prob_lost_030_1' => null, 'prob_lost_030_2' => null,
+                'prob_lost_030_1_in_set' => null, 'prob_lost_030_2_in_set' => null,
+                'prob_3p_400_in_set' => null, 'prob_3p_3015_in_set' => null,
+                'prob_3p_1530_in_set' => null, 'prob_3p_040_in_set' => null,
+                'prob_reach_4015_in_set' => null, 'prob_reach_1540_in_set' => null,
                 'prob_team1_server_loss' => null, 'prob_team2_server_loss' => null,
                 'prob_hold' => null, 'prob_break' => null,
                 'prob_hold_in_set' => null, 'prob_break_in_set' => null,
@@ -528,6 +563,31 @@ class ComputeTennisTightnessScores extends Command
         // Idem, mais à 2 points (0-30) plutôt que 4 (0-40) : proba que le
         // serveur se retrouve mené 0-30 sur son propre jeu.
         $avgServerDown030 = round(((((1 - $pA) ** 2)) + (((1 - $pB) ** 2))) / 2 * 100, 2);
+        // Formules pour les marchés 3-point et AT — probas PAR JEU de service,
+        // compoundées sur $windowServiceGames jeux plus bas (après $perGameHold).
+        //
+        // Après exactement 3 points joués (score noté du côté serveur) :
+        //   3P400 = 40-0 : serveur gagne les 3 premiers points = p³
+        //   3P3015 = 30-15 : serveur gagne 2/3 = C(3,2)*p²*(1-p) = 3p²(1-p)
+        //   3P1530 = 15-30 : serveur gagne 1/3 = C(3,1)*p*(1-p)² = 3p(1-p)²
+        //   3P040 = 0-40  : serveur gagne 0/3 = (1-p)³
+        // Somme = 1 ✓ — ces 4 marchés sont mutuellement exclusifs et couvrent
+        // tous les états possibles après 3 points.
+        //
+        // État atteint à un moment quelconque du jeu :
+        //   AT4015 = 40-15 (serveur 3-1) : C(4,1)*p³*(1-p) = 4p³(1-p)
+        //   AT1540 = 15-40 (serveur 1-3) : C(4,1)*p*(1-p)³ = 4p(1-p)³
+        // La probabilité d'atteindre l'état (3,1) = P(exactement 3 gains
+        // serveur sur les 4 premiers points) = C(4,1)*p³*(1-p), car il est
+        // impossible que la partie se termine avant ces 4 points (minimum
+        // 4 points pour finir, et avec 3 gains/1 perte la partie n'est pas
+        // terminée à ce stade).
+        $per3p400  = fn ($p) => $p ** 3;
+        $per3p3015 = fn ($p) => 3 * ($p ** 2) * (1 - $p);
+        $per3p1530 = fn ($p) => 3 * $p * ((1 - $p) ** 2);
+        $per3p040  = fn ($p) => (1 - $p) ** 3;
+        $perAt4015 = fn ($p) => 4 * ($p ** 3) * (1 - $p);
+        $perAt1540 = fn ($p) => 4 * $p * ((1 - $p) ** 3);
 
         // Proba standard (modèle binomial, avec gestion du deuce) qu'un jeu de
         // service soit remporté par le serveur : somme des façons de gagner
@@ -565,6 +625,27 @@ class ComputeTennisTightnessScores extends Command
         $avgHoldInSet = round((($holdInSet($pA) + $holdInSet($pB)) / 2) * 100, 2);
         $avgBreakInSet = round((($breakInSet($pA) + $breakInSet($pB)) / 2) * 100, 2);
 
+        // Probas in_set pour 030 et les marchés 3P/AT — même logique de
+        // compound que hold/break : chaque joueur compounde sur sa fenêtre
+        // de $windowServiceGames jeux de service, puis on moyenne.
+        $inSet = fn (callable $perGame, float $p) => 1 - ((1 - $perGame($p)) ** $windowServiceGames);
+        $avgInSet = fn (callable $perGame) => round(($inSet($perGame, $pA) + $inSet($perGame, $pB)) / 2 * 100, 2);
+
+        // 030 per-player : valeurs individuelles (pas de moyenne) pour garder
+        // la symétrie avec 015/150 côté API (030_1/030_2 exposés séparément).
+        $per030 = fn ($p) => (1 - $p) ** 2;
+        $lost030A    = round($per030($pA) * 100, 2);
+        $lost030B    = round($per030($pB) * 100, 2);
+        $lost030AInSet = round($inSet($per030, $pA) * 100, 2);
+        $lost030BInSet = round($inSet($per030, $pB) * 100, 2);
+
+        $avg3p400InSet    = $avgInSet($per3p400);
+        $avg3p3015InSet   = $avgInSet($per3p3015);
+        $avg3p1530InSet   = $avgInSet($per3p1530);
+        $avg3p040InSet    = $avgInSet($per3p040);
+        $avgReach4015InSet = $avgInSet($perAt4015);
+        $avgReach1540InSet = $avgInSet($perAt1540);
+
         return [
             'prob_15a' => $avg($perGame15),
             'prob_30a' => $avg($perGame30),
@@ -577,6 +658,16 @@ class ComputeTennisTightnessScores extends Command
             'prob_team1_server_loss' => $serverLossA,
             'prob_team2_server_loss' => $serverLossB,
             'prob_030' => $avgServerDown030,
+            'prob_lost_030_1' => $lost030A,
+            'prob_lost_030_2' => $lost030B,
+            'prob_lost_030_1_in_set' => $lost030AInSet,
+            'prob_lost_030_2_in_set' => $lost030BInSet,
+            'prob_3p_400_in_set' => $avg3p400InSet,
+            'prob_3p_3015_in_set' => $avg3p3015InSet,
+            'prob_3p_1530_in_set' => $avg3p1530InSet,
+            'prob_3p_040_in_set' => $avg3p040InSet,
+            'prob_reach_4015_in_set' => $avgReach4015InSet,
+            'prob_reach_1540_in_set' => $avgReach1540InSet,
             'prob_hold' => $avgHold,
             'prob_break' => $avgBreak,
             'prob_hold_in_set' => $avgHoldInSet,

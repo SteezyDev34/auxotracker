@@ -78,7 +78,8 @@ class BacktestTennisScores extends Command
         // frontend) — unité = MATCH (pas jeu) : hits/n_matches est le vrai
         // taux de réussite du badge, sum_predicted/n_matches sa moyenne prédite.
         $aggInSet = [];
-        foreach (['15a', '30a', '40a', '30love', 'g40_0', 'g40_15', 'g40_30', 'leads', 'lost_serve'] as $k) {
+        foreach (['15a', '30a', '40a', '30love', 'g40_0', 'g40_15', 'g40_30', 'leads', 'lost_serve',
+                  'hold', 'break', '030', '3p400', '3p3015', '3p1530', '3p040', 'at4015', 'at1540'] as $k) {
             $aggInSet[$k] = ['n_matches' => 0, 'hits' => 0, 'sum_predicted' => 0.0,
                 'green_n' => 0, 'green_hits' => 0];
         }
@@ -149,7 +150,8 @@ class BacktestTennisScores extends Command
         $this->info("=== Indicateur \"au moins 1x dans les " . self::MARTINGALE_WINDOW_GAMES . " premiers jeux\" (badge vert, seuil " . self::IN_SET_GREEN_THRESHOLD . "%) ===");
         $this->table(
             ['Marché', 'Matchs', 'Proba moy. prédite', 'Taux réel (match)', 'Écart', 'Matchs "verts"', 'Taux réel si vert'],
-            collect(['15a', '30a', '40a', '30love', 'g40_0', 'g40_15', 'g40_30', 'leads', 'lost_serve'])
+            collect(['15a', '30a', '40a', '30love', 'g40_0', 'g40_15', 'g40_30', 'leads', 'lost_serve',
+                     'hold', 'break', '030', '3p400', '3p3015', '3p1530', '3p040', 'at4015', 'at1540'])
                 ->map(function ($k) use ($aggInSet) {
                     $a = $aggInSet[$k];
                     $realRate = $a['n_matches'] > 0 ? round(100 * $a['hits'] / $a['n_matches'], 2) : null;
@@ -193,6 +195,12 @@ class BacktestTennisScores extends Command
         $inSetLeadsTeam2 = false;
         $inSetLostServeTeam1 = false;
         $inSetLostServeTeam2 = false;
+        // Nouveaux marchés — per-player (team1=serveur / team2=serveur) pour comparer aux probas moyennées.
+        $inSetHoldTeam1 = false;  $inSetHoldTeam2 = false;
+        $inSetBreakTeam1 = false; $inSetBreakTeam2 = false;
+        $inSet030Team1 = false;   $inSet030Team2 = false;
+        $inSet3p400 = false; $inSet3p3015 = false; $inSet3p1530 = false; $inSet3p040 = false;
+        $inSetAt4015 = false; $inSetAt1540 = false;
 
         foreach ($games as $game) {
             $points = $game['points'] ?? [];
@@ -252,14 +260,67 @@ class BacktestTennisScores extends Command
             $serving = $game['score']['serving'] ?? null;
             if ($serving === 1 || $serving === 2) {
                 $serverIsHome = $serving === 1;
+                $serverIsTeam1 = ($serverIsHome === $team1IsHome);
                 $team1IsHome ? ($serverIsHome ? $serviceGamesTeam1++ : $serviceGamesTeam2++)
                              : ($serverIsHome ? $serviceGamesTeam2++ : $serviceGamesTeam1++);
                 if ($leaderIsHome !== null && $leaderIsHome !== $serverIsHome) {
                     $team1IsHome ? ($serverIsHome ? $lostFirstPointTeam1++ : $lostFirstPointTeam2++)
                                  : ($serverIsHome ? $lostFirstPointTeam2++ : $lostFirstPointTeam1++);
                     if ($withinWindow) {
-                        $serverIsTeam1 = $serverIsHome === $team1IsHome;
                         if ($serverIsTeam1) { $inSetLostServeTeam1 = true; } else { $inSetLostServeTeam2 = true; }
+                    }
+                }
+
+                if ($withinWindow) {
+                    // HOLD / BREAK : qui gagne ce jeu de service ?
+                    // Dernière entrée = état avant le point gagnant.
+                    // Gagnant = celui qui a '40' (et l'autre < '40') ou 'A' (avantage).
+                    $lastPt = end($points);
+                    $lH = $lastPt['homePoint'] ?? null;
+                    $lA = $lastPt['awayPoint'] ?? null;
+                    $homeWinsGame = ($lH === '40' && !in_array($lA, ['40', 'A'])) || $lH === 'A';
+                    $awayWinsGame = ($lA === '40' && !in_array($lH, ['40', 'A'])) || $lA === 'A';
+                    $serverWinsGame = ($serverIsHome && $homeWinsGame) || (!$serverIsHome && $awayWinsGame);
+                    if ($serverIsTeam1) {
+                        if ($serverWinsGame) $inSetHoldTeam1 = true; else $inSetBreakTeam1 = true;
+                    } else {
+                        if ($serverWinsGame) $inSetHoldTeam2 = true; else $inSetBreakTeam2 = true;
+                    }
+
+                    // 030 : serveur mené 0-30 à un moment du jeu
+                    foreach ($points as $pp) {
+                        $pH = $pp['homePoint'] ?? null; $pA = $pp['awayPoint'] ?? null;
+                        $is030 = $serverIsHome ? ($pH === '0' && $pA === '30') : ($pA === '0' && $pH === '30');
+                        if ($is030) { if ($serverIsTeam1) $inSet030Team1 = true; else $inSet030Team2 = true; }
+                    }
+
+                    // 3P : score après le 3e point du jeu
+                    if (count($points) >= 3) {
+                        $pp3 = $points[2];
+                        $p3H = $pp3['homePoint'] ?? null; $p3A = $pp3['awayPoint'] ?? null;
+                        if ($serverIsHome) {
+                            if ($p3H === '40' && $p3A === '0')  $inSet3p400  = true;
+                            if ($p3H === '30' && $p3A === '15') $inSet3p3015 = true;
+                            if ($p3H === '15' && $p3A === '30') $inSet3p1530 = true;
+                            if ($p3H === '0'  && $p3A === '40') $inSet3p040  = true;
+                        } else {
+                            if ($p3A === '40' && $p3H === '0')  $inSet3p400  = true;
+                            if ($p3A === '30' && $p3H === '15') $inSet3p3015 = true;
+                            if ($p3A === '15' && $p3H === '30') $inSet3p1530 = true;
+                            if ($p3A === '0'  && $p3H === '40') $inSet3p040  = true;
+                        }
+                    }
+
+                    // AT : le jeu atteint 40-15 ou 15-40 (perspective serveur) à un moment
+                    foreach ($points as $pp) {
+                        $pH = $pp['homePoint'] ?? null; $pA = $pp['awayPoint'] ?? null;
+                        if ($serverIsHome) {
+                            if ($pH === '40' && $pA === '15') $inSetAt4015 = true;
+                            if ($pH === '15' && $pA === '40') $inSetAt1540 = true;
+                        } else {
+                            if ($pA === '40' && $pH === '15') $inSetAt4015 = true;
+                            if ($pA === '15' && $pH === '40') $inSetAt1540 = true;
+                        }
                     }
                 }
             }
@@ -391,6 +452,56 @@ class BacktestTennisScores extends Command
                     $aggInSet['lost_serve']['green_n']++;
                     $aggInSet['lost_serve']['green_hits'] += $lostHit ? 1 : 0;
                 }
+            }
+
+            // HOLD / BREAK — per-player (prob_hold_in_set est symétrique, même valeur les deux tours)
+            foreach (['hold' => [$inSetHoldTeam1, $inSetHoldTeam2, 'prob_hold_in_set'],
+                      'break' => [$inSetBreakTeam1, $inSetBreakTeam2, 'prob_break_in_set']] as $mk => $mv) {
+                $pred = $score->{$mv[2]} ?? null;
+                $hit  = $team === 1 ? $mv[0] : $mv[1];
+                if ($pred !== null) {
+                    $aggInSet[$mk]['n_matches']++;
+                    $aggInSet[$mk]['hits'] += $hit ? 1 : 0;
+                    $aggInSet[$mk]['sum_predicted'] += $pred;
+                    if ($pred >= self::IN_SET_GREEN_THRESHOLD) {
+                        $aggInSet[$mk]['green_n']++;
+                        $aggInSet[$mk]['green_hits'] += $hit ? 1 : 0;
+                    }
+                }
+            }
+
+            // 030 — per-player
+            $pred030 = $team === 1 ? ($score->prob_lost_030_1_in_set ?? null) : ($score->prob_lost_030_2_in_set ?? null);
+            $hit030  = $team === 1 ? $inSet030Team1 : $inSet030Team2;
+            if ($pred030 !== null) {
+                $aggInSet['030']['n_matches']++;
+                $aggInSet['030']['hits'] += $hit030 ? 1 : 0;
+                $aggInSet['030']['sum_predicted'] += $pred030;
+                if ($pred030 >= self::IN_SET_GREEN_THRESHOLD) {
+                    $aggInSet['030']['green_n']++;
+                    $aggInSet['030']['green_hits'] += $hit030 ? 1 : 0;
+                }
+            }
+        }
+
+        // 3P / AT — symétriques, 1 entrée par match
+        foreach ([
+            '3p400'  => [$inSet3p400,  $score->prob_3p_400_in_set  ?? null],
+            '3p3015' => [$inSet3p3015, $score->prob_3p_3015_in_set ?? null],
+            '3p1530' => [$inSet3p1530, $score->prob_3p_1530_in_set ?? null],
+            '3p040'  => [$inSet3p040,  $score->prob_3p_040_in_set  ?? null],
+            'at4015' => [$inSetAt4015, $score->prob_reach_4015_in_set ?? null],
+            'at1540' => [$inSetAt1540, $score->prob_reach_1540_in_set ?? null],
+        ] as $mk => [$hit, $pred]) {
+            if ($pred === null) {
+                continue;
+            }
+            $aggInSet[$mk]['n_matches']++;
+            $aggInSet[$mk]['hits'] += $hit ? 1 : 0;
+            $aggInSet[$mk]['sum_predicted'] += $pred;
+            if ($pred >= self::IN_SET_GREEN_THRESHOLD) {
+                $aggInSet[$mk]['green_n']++;
+                $aggInSet[$mk]['green_hits'] += $hit ? 1 : 0;
             }
         }
     }

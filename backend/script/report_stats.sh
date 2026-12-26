@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 
-PROJECT_DIR="${PROJECT_DIR:-/Volumes/WORKSPACE/NEW BET TRACKER/backend}"
+PROJECT_DIR="${PROJECT_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 CACHE_DIR="$PROJECT_DIR/storage/app/sofascore_cache"
 LOG_DIR="$PROJECT_DIR/script/logs"
 LOCK_DIR="$PROJECT_DIR/.locks"

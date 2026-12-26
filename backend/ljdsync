@@ -175,8 +175,17 @@ runAction()
     ${GITVERSION} >> .last_sync
     ${GITBRANCH} >> .last_sync
   fi
-  CMD="rsync $OPTIONS $LOCALDIR $LOGIN@$SERVER:$REMOTEDIR $EXCLUDE $CPLT"
-  ${CMD};
+  # Ne pas copier les droits locaux (après $OPTIONS, qui contient -p) : le SSD
+  # exFAT met tout en 700, ce qui a coupé l'API le 2026-12-26. Les fichiers créés
+  # par cet envoi arrivent en 700 et passent en 755/644 juste après.
+  [[ ${CPLT} == *--dry-run* ]] || ssh "${LOGIN}@${SERVER}" "touch ~/.sync_start"
+  CMD="rsync $OPTIONS --no-perms --no-owner --no-group $LOCALDIR $LOGIN@$SERVER:$REMOTEDIR $EXCLUDE $CPLT"
+  local _exit=0
+  ${CMD} || _exit=$?
+  if [[ ${CPLT} != *--dry-run* ]]; then
+    ssh "${LOGIN}@${SERVER}" "cd ${REMOTEDIR} && find . -path ./bot-telegram -prune -o -cnewer ~/.sync_start -perm 700 \\( -type d -exec chmod 755 {} + -o -type f -exec chmod 644 {} + \\); rm -f ~/.sync_start"
+  fi
+  [[ ${_exit} -eq 0 ]] || return ${_exit}
   if [[ ${CONNECT} == true ]]; then
     ssh ${LOGIN}@$SERVER
   fi

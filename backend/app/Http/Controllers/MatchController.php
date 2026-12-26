@@ -282,6 +282,11 @@ class MatchController extends Controller
                 'tts.edge_lost_serve1', 'tts.edge_lost_serve2',
                 'tts.prob_hold_in_set', 'tts.prob_break_in_set', 'tts.edge_hold', 'tts.edge_break',
                 'tts.prob_030',
+                'tts.prob_lost_030_1', 'tts.prob_lost_030_2',
+                'tts.prob_lost_030_1_in_set', 'tts.prob_lost_030_2_in_set',
+                'tts.prob_3p_400_in_set', 'tts.prob_3p_3015_in_set',
+                'tts.prob_3p_1530_in_set', 'tts.prob_3p_040_in_set',
+                'tts.prob_reach_4015_in_set', 'tts.prob_reach_1540_in_set',
                 'tts.prob_server_loss1', 'tts.prob_server_loss2',
             ])
             ->first();
@@ -325,6 +330,9 @@ class MatchController extends Controller
                 '400'    => $match->prob_game_40_0_in_set,
                 '4015'   => $match->prob_game_40_15_in_set,
                 '4030'   => $match->prob_game_40_30_in_set,
+                '4P'     => $match->prob_game_40_0_in_set,
+                '5P'     => $match->prob_game_40_15_in_set,
+                '6P'     => $match->prob_game_40_30_in_set,
                 '150_1'  => $swap ? $match->prob_team2_leads_15_0_in_set : $match->prob_team1_leads_15_0_in_set,
                 '150_2'  => $swap ? $match->prob_team1_leads_15_0_in_set : $match->prob_team2_leads_15_0_in_set,
                 '015_1'  => $swap ? $match->prob_lost_serve2_in_set : $match->prob_lost_serve1_in_set,
@@ -333,6 +341,22 @@ class MatchController extends Controller
                 // "camp 1/2" (symétrique), contrairement à 150/015 ci-dessus.
                 'HOLD'   => $match->prob_hold_in_set,
                 'BREAK'  => $match->prob_break_in_set,
+                // 030 per-player : probabilité compoundée "au moins une fois
+                // dans les 10 premiers jeux" que CE joueur se retrouve mené
+                // 0-30 sur son propre service. Suit la même logique 1/2 que
+                // 015 (probe_lost_serve) : on expose les deux séparément et
+                // le bot fait la moyenne (030_1 + 030_2) / 2.
+                '030_1'  => $swap ? $match->prob_lost_030_2_in_set : $match->prob_lost_030_1_in_set,
+                '030_2'  => $swap ? $match->prob_lost_030_1_in_set : $match->prob_lost_030_2_in_set,
+                // Marchés 3-point (score après les 3 premiers points du jeu)
+                // et reach (le jeu atteint un état précis à un moment quelconque) —
+                // probas compoundées "au moins une fois dans les 10 premiers jeux".
+                '3P400'  => $match->prob_3p_400_in_set,
+                '3P3015' => $match->prob_3p_3015_in_set,
+                '3P1530' => $match->prob_3p_1530_in_set,
+                '3P040'  => $match->prob_3p_040_in_set,
+                'AT4015' => $match->prob_reach_4015_in_set,
+                'AT1540' => $match->prob_reach_1540_in_set,
                 // Proba PAR JEU (pas "au moins une fois dans le set" comme le
                 // reste de ce bloc) que ce joueur perde son propre service 0-40
                 // — c'est la proba pour LE jeu en cours qui compte pour une
