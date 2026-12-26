@@ -20,6 +20,7 @@ use App\Http\Controllers\TennisPlayerTensionStatController;
 use App\Http\Controllers\InteretController;
 use App\Http\Controllers\InvestmentController;
 use App\Http\Controllers\AdminLeagueController;
+use App\Http\Controllers\AdminDirectoryController;
 use App\Http\Controllers\ActivityLogController;
 use App\Http\Controllers\MatchController;
 use App\Http\Controllers\TeamSearchNotFoundController;
@@ -215,6 +216,10 @@ Route::middleware(['auth:sanctum', 'role:admin,superadmin'])->prefix('admin')->g
     Route::put('/leagues/priorities', [AdminLeagueController::class, 'updatePriorities']);
     Route::put('/leagues/{id}', [AdminLeagueController::class, 'update']);
     Route::delete('/leagues/{id}', [AdminLeagueController::class, 'destroy']);
+
+    // Annuaire des équipes et des joueurs (admin, lecture seule)
+    Route::get('/teams', [AdminDirectoryController::class, 'teams']);
+    Route::get('/players', [AdminDirectoryController::class, 'players']);
 
     // Routes superadmin uniquement
     Route::middleware('role:superadmin')->group(function () {

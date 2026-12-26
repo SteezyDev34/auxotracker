@@ -319,6 +319,8 @@ const model = computed(() => {
         // Gestion (admin)
         const gestionItems = [
           { label: 'Ligues', icon: 'pi pi-fw pi-globe', to: '/gestion/ligues' },
+          { label: 'Équipes', icon: 'pi pi-fw pi-shield', to: '/gestion/equipes' },
+          { label: 'Joueurs', icon: 'pi pi-fw pi-users', to: '/gestion/joueurs' },
           { label: 'Logs', icon: 'pi pi-fw pi-list', to: '/admin/logs' },
         ];
 
