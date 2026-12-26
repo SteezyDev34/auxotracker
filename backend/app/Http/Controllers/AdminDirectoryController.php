@@ -54,7 +54,7 @@ class AdminDirectoryController extends Controller
         $filters = $this->filters($request, self::PLAYER_SORTS);
 
         $query = Player::query()
-            ->join('teams', 'teams.id', '=', 'players.team_id')
+            ->leftJoin('teams', 'teams.id', '=', 'players.team_id') // null = parti ou retraité
             ->leftJoin('leagues', 'leagues.id', '=', 'teams.league_id')
             ->select([
                 'players.id', 'players.name', 'players.short_name', 'players.position', 'players.img',

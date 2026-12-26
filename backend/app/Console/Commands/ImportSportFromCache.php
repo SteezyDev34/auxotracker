@@ -93,6 +93,7 @@ class ImportSportFromCache extends Command
                             {date? : Date au format YYYY-MM-DD (défaut: aujourd\'hui)}
                             {--force : Forcer la mise à jour même si les données existent}
                             {--download-logos : Télécharger les logos des ligues et des équipes}
+                            {--images-only : Seulement rattacher les logos et photos du cache aux équipes et joueurs sans image}
                             {--import-teams : Importer les équipes depuis le cache (standings)}';
 
     protected $description = 'Phase 2 : Importe les ligues et équipes d\'un sport (hors tennis) depuis les fichiers de cache vers la BDD (aucun appel API). Exécuter {sport}:import-from-schedule d\'abord.';
@@ -103,6 +104,15 @@ class ImportSportFromCache extends Command
 
     /** sofascore_id des équipes dont l'effectif a déjà été importé pendant ce run. */
     private array $teamsWithPlayersImported = [];
+
+    /** En dessous, un effectif Sofascore est jugé trop incomplet pour en déduire des départs. */
+    private const MIN_RELIABLE_SQUAD = 5;
+
+    /** Cache de playerClubs(). */
+    private ?array $playerClubs = null;
+
+    /** Équipe retenue pendant ce run pour les joueurs dont le club n'est pas en base. */
+    private array $squadTeamByPlayer = [];
 
     private array $stats = [
         'pages_loaded' => 0,
@@ -127,6 +137,7 @@ class ImportSportFromCache extends Command
         'players_transferred' => 0,
         'players_skipped' => 0,
         'player_images_downloaded' => 0,
+        'players_departed' => 0,
         'errors' => 0,
         'matches_processed' => 0,
         'matches_created' => 0,
@@ -173,6 +184,11 @@ class ImportSportFromCache extends Command
         }
         $this->line("");
 
+        if ($this->option('images-only')) {
+            $this->attachCachedImages();
+            return Command::SUCCESS;
+        }
+
         $matchStats = $this->importMatchesFromCache(
             $this->cacheDirectory, $this->sportConfig['sofascore_sport_id'], $this->sportSlug, $force
         );
@@ -216,6 +232,29 @@ class ImportSportFromCache extends Command
 
         $this->displayStats();
         return Command::SUCCESS;
+    }
+
+    /** Logos et photos du cache pour les équipes et joueurs sans image, sans passer par les classements ni les effectifs. */
+    private function attachCachedImages(): void
+    {
+        $counts = ['team_logos' => 0, 'player_images' => 0];
+        foreach (array_keys($counts) as $dir) {
+            foreach (glob("{$this->cacheDirectory}/{$dir}/*.png") ?: [] as $file) {
+                $id = basename($file, '.png');
+                if (!ctype_digit($id)) {
+                    continue;
+                }
+                $model = $dir === 'team_logos' ? Team::class : Player::class;
+                foreach ($model::where('sofascore_id', (int) $id)->get() as $row) {
+                    if (!empty($row->img) && str_starts_with($row->img, "{$dir}/")) {
+                        continue;
+                    }
+                    $dir === 'team_logos' ? $this->downloadTeamLogo($row, false) : $this->downloadPlayerImage($row);
+                    $counts[$dir] += empty($row->img) ? 0 : 1;
+                }
+            }
+        }
+        $this->info("📸 Images rattachées : {$counts['team_logos']} logo(s) d'équipe, {$counts['player_images']} photo(s) de joueur");
     }
 
     // ─── CACHE (lecture seule) ──────────────────────────────────────────
@@ -807,6 +846,9 @@ class ImportSportFromCache extends Command
      * Si un joueur existe déjà mais que ses données diffèrent (en particulier
      * team_id), c'est qu'il a changé d'équipe entre-temps : on met à jour au
      * lieu de l'ignorer, pour refléter le transfert.
+     *
+     * Les joueurs que l'effectif ne contient plus (vente, fin de contrat,
+     * retraite) sont détachés de l'équipe : voir detachDepartedPlayers().
      */
     private function importPlayersForTeam(Team $team, bool $downloadImages): void
     {
@@ -832,6 +874,76 @@ class ImportSportFromCache extends Command
             $seen[$playerData['id']] = true;
             $this->processPlayer($playerData, $team, $downloadImages);
         }
+
+        $this->detachDepartedPlayers($team, array_keys($seen));
+    }
+
+    /**
+     * Détache (team_id = null) les joueurs rattachés à l'équipe mais absents de
+     * son effectif actuel. Le joueur et sa photo sont conservés : il retrouvera
+     * une équipe dès que l'effectif de son nouveau club sera importé.
+     */
+    private function detachDepartedPlayers(Team $team, array $squadIds): void
+    {
+        // Effectif trop court pour être fiable : on ne retire personne.
+        if (count($squadIds) < self::MIN_RELIABLE_SQUAD) {
+            return;
+        }
+
+        $squad = array_flip($squadIds);
+        $departed = Player::where('team_id', $team->id)
+            ->whereNotNull('sofascore_id')
+            ->get(['id', 'name', 'sofascore_id'])
+            // Un autre effectif du jour peut désigner cette équipe comme son club
+            ->reject(fn ($p) => isset($squad[$p->sofascore_id])
+                || ($this->playerClubs()[$p->sofascore_id] ?? null) === (int) $team->sofascore_id);
+
+        if ($departed->isEmpty()) {
+            return;
+        }
+
+        Player::whereIn('id', $departed->pluck('id'))->update(['team_id' => null]);
+        $this->stats['players_departed'] += $departed->count();
+        $this->line("         👋 Partis de {$team->name}: " . $departed->pluck('name')->implode(', '));
+    }
+
+    /** Club actuel de chaque joueur des effectifs du jour : [joueur => club] (ids Sofascore). */
+    private function playerClubs(): array
+    {
+        if ($this->playerClubs === null) {
+            $this->playerClubs = [];
+            foreach (glob($this->cacheDirectory . '/team_players/*.json') ?: [] as $file) {
+                foreach ($this->readCache($file)['players'] ?? [] as $entry) {
+                    $player = $entry['player'] ?? [];
+                    if (!empty($player['id']) && !empty($player['team']['id'])) {
+                        $this->playerClubs[$player['id']] = (int) $player['team']['id'];
+                    }
+                }
+            }
+        }
+
+        return $this->playerClubs;
+    }
+
+    /**
+     * Équipe à enregistrer pour un joueur de l'effectif de $squadTeam : son club
+     * actuel selon Sofascore. Un joueur listé dans deux effectifs (équipe
+     * première et réserve, club et sélection) garde ainsi toujours la même.
+     * Null = retraité ou sans club.
+     */
+    private function resolvePlayerTeamId(array $playerData, Team $squadTeam): ?int
+    {
+        $club = $playerData['team'] ?? [];
+        if (!empty($playerData['retired']) || !empty($playerData['deceased']) || ($club['name'] ?? null) === 'No team') {
+            return null;
+        }
+        if (empty($club['id']) || (int) $club['id'] === (int) $squadTeam->sofascore_id) {
+            return $squadTeam->id;
+        }
+
+        // Club absent de la base : on garde la première équipe du run qui le liste
+        return Team::where('sofascore_id', (int) $club['id'])->value('id')
+            ?? ($this->squadTeamByPlayer[$playerData['id']] ??= $squadTeam->id);
     }
 
     /**
@@ -854,6 +966,7 @@ class ImportSportFromCache extends Command
             }
 
             $this->stats['players_processed']++;
+            $teamId = $this->resolvePlayerTeamId($playerData, $team);
 
             // players.slug est unique : un homonyme (ou un doublon Sofascore du
             // même joueur) reçoit un slug suffixé au lieu d'être refusé.
@@ -870,12 +983,17 @@ class ImportSportFromCache extends Command
                 'short_name' => $playerData['shortName'] ?? null,
                 'position' => $playerData['position'] ?? null,
                 'sofascore_id' => $sofascoreId,
-                'team_id' => $team->id,
+                'team_id' => $teamId,
                 'user_count' => $playerData['userCount'] ?? null,
                 'field_translations' => $playerData['fieldTranslations'] ?? null,
             ];
 
             $existingPlayer = Player::where('sofascore_id', $sofascoreId)->first();
+
+            if (!$existingPlayer && $teamId === null) {
+                $this->stats['players_skipped']++; // inconnu et sans club : rien à suivre
+                return;
+            }
 
             if (!$existingPlayer) {
                 $player = Player::create($attributes);
@@ -901,9 +1019,12 @@ class ImportSportFromCache extends Command
                     $player = $existingPlayer;
                     $this->stats['players_updated']++;
 
-                    if (in_array('team_id', $changedKeys, true) && $previousTeamId !== $team->id) {
+                    if (in_array('team_id', $changedKeys, true) && $teamId === null) {
+                        $this->stats['players_departed']++;
+                        $this->line("         👋 Retraité ou sans club: {$name} (team {$previousTeamId})");
+                    } elseif (in_array('team_id', $changedKeys, true)) {
                         $this->stats['players_transferred']++;
-                        $this->line("         🔀 Joueur transféré: {$name} (team {$previousTeamId} → {$team->id})");
+                        $this->line("         🔀 Joueur transféré: {$name} (team {$previousTeamId} → {$teamId})");
                     } else {
                         $this->line("         🔄 Joueur mis à jour: {$name} (ID: {$sofascoreId}, champs modifiés: " . implode(', ', $changedKeys) . ')');
                     }
@@ -1027,6 +1148,7 @@ class ImportSportFromCache extends Command
             $this->line("✅ Joueurs créés: {$this->stats['players_created']}");
             $this->line("🔄 Joueurs mis à jour: {$this->stats['players_updated']}");
             $this->line("🔀 Joueurs transférés (changement d'équipe): {$this->stats['players_transferred']}");
+            $this->line("👋 Joueurs partis ou retraités (sans équipe): {$this->stats['players_departed']}");
             $this->line("⏭️  Joueurs inchangés/ignorés: {$this->stats['players_skipped']}");
             $this->line("📸 Images joueurs téléchargées: {$this->stats['player_images_downloaded']}");
         }

@@ -267,7 +267,7 @@ onMounted(async () => {
                                  :src="imageUrl(isPlayers ? data.team_img : data.img, 'team_logos')"
                                  class="w-full h-full object-contain" @error="hideImage" />
                         </span>
-                        <span :class="{ 'font-medium': !isPlayers }">{{ isPlayers ? data.team_name : data.name }}</span>
+                        <span :class="{ 'font-medium': !isPlayers }">{{ isPlayers ? data.team_name || 'Sans équipe' : data.name }}</span>
                     </div>
                 </template>
             </Column>
