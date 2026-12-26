@@ -22,8 +22,10 @@ import random
 import re
 import subprocess
 import sys
+import threading
 import time
 import unicodedata
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timezone
 from pathlib import Path
 
@@ -207,6 +209,19 @@ def fetch_json(driver, url: str, retries: int = 3, with_status: bool = False):
     return (None, last_status) if with_status else None
 
 
+# Facteur appliqué aux pauses aléatoires entre requêtes. Avec le transport
+# extension, l'extension impose déjà son propre écart minimum entre requêtes
+# (MIN_REQUEST_GAP_MS dans service_worker.js) : les pauses Python complètes
+# s'y ajoutaient et doublaient le temps par requête. Réglé dans main() ;
+# surchargeable via TENNIS_DELAY_SCALE.
+DELAY_SCALE = 1.0
+
+
+def _polite_sleep(bounds):
+    a, b = bounds
+    time.sleep(random.uniform(a, b) * DELAY_SCALE)
+
+
 def warm_session(driver: webdriver.Chrome, retries: int = 3):
     """Visit Sofascore homepage to get cookies and session.
 
@@ -309,7 +324,7 @@ def fetch_tennis_scheduled_events(driver: webdriver.Chrome, sched_dir, target_da
             print(f"  [{i}/{total}] {name} — {len(today_events)} matchs")
         else:
             cache_file.write_text(json.dumps({"_negative_cache": True, "fetched_at": datetime.now().isoformat()}, ensure_ascii=False))
-        time.sleep(random.uniform(0.7, 1.4))
+        _polite_sleep((0.7, 1.4))
 
     print(f"  📊 Total matchs tennis du jour: {len(all_events)}")
     return all_events
@@ -319,7 +334,57 @@ def fetch_tennis_scheduled_events(driver: webdriver.Chrome, sched_dir, target_da
 # Tennis (live + featured)
 # ---------------------------------------------------------------------------
 
+# Sous ce seuil, une "image" est le PNG transparent 1x1 (68 octets) que
+# api.sofascore.com renvoie parfois à la place de la vraie photo. Il était
+# enregistré comme une vraie image et jamais retenté (cf. team_logos/80570.png,
+# Rafael Jódar, alors que la photo existe sur img.sofascore.com).
+MIN_REAL_IMAGE_BYTES = 200
+
+
+def _is_real_image_file(path: Path) -> bool:
+    """True si le fichier existe et n'est pas un placeholder 1x1."""
+    try:
+        return path.exists() and path.stat().st_size >= MIN_REAL_IMAGE_BYTES
+    except OSError:
+        return False
+
+
+class CdnImageClient:
+    """Images seules, en HTTP direct sur img.sofascore.com : contrairement à
+    l'API, ce CDN n'est pas bloqué (vérifié le 2026-12-26, photos identiques à
+    celles de l'extension). Laisse l'extension libre pour un autre sport."""
+    image_hosts = ("img",)
+
+    def __init__(self):
+        self.last_binary_status = None
+        self.session = requests.Session()
+
+    def fetch_binary(self, url: str):
+        self.last_binary_status = None
+        try:
+            r = self.session.get(url, timeout=20)
+            self.last_binary_status = r.status_code
+            return r.content if r.ok else None
+        except requests.RequestException:
+            return None
+
+
 def _browser_fetch_image(driver, url: str):
+    """Fetch une image et rejette les placeholders 1x1 : si api.sofascore.com
+    renvoie un PNG vide, on retente sur le CDN img.sofascore.com (qui sert la
+    vraie photo). Retourne None si aucune vraie image n'est obtenue."""
+    content = _browser_fetch_image_raw(driver, url)
+    if content and len(content) >= MIN_REAL_IMAGE_BYTES:
+        return content
+    if "://api.sofascore.com/" in url:
+        cdn_url = url.replace("://api.sofascore.com/", "://img.sofascore.com/")
+        cdn_content = _browser_fetch_image_raw(driver, cdn_url)
+        if cdn_content and len(cdn_content) >= MIN_REAL_IMAGE_BYTES:
+            return cdn_content
+    return None
+
+
+def _browser_fetch_image_raw(driver, url: str):
     """Fetch une image via fetch() dans le contexte du navigateur (credentials:
     include) et retourne les octets décodés, ou None en cas d'échec. Contourne
     le blocage HTTP direct (403 confirmé) qui touche aussi bien l'API JSON que
@@ -328,7 +393,7 @@ def _browser_fetch_image(driver, url: str):
     `driver` est soit un webdriver.Chrome (Selenium), soit un ExtensionBridge."""
     if os.environ.get("SKIP_LOGOS") == "1":
         return None
-    if (ExtensionBridge is not None and isinstance(driver, ExtensionBridge)):
+    if hasattr(driver, "fetch_binary"):  # ExtensionBridge ou CdnImageClient
         return driver.fetch_binary(url)
 
     script = """
@@ -373,27 +438,63 @@ def extract_team_ids_from_event_files(cache_dir: Path, pattern: str = "tournamen
     return ids
 
 
-def _fetch_teams_with_logo_from_prod(sport_slug: str) -> set:
-    """Sofascore_id des équipes qui ont déjà un logo en base de prod, pour ce
-    sport — permet de ne pas retélécharger un logo déjà présent en base quand
-    le cache local a été archivé/vidé entre deux runs. Ne concerne QUE les
-    logos (effectifs et stats sont, eux, toujours refetchés à chaque run)."""
+def _fetch_sofascore_ids_via_ssh(query: str, what: str) -> set:
+    """Exécute une requête SQL en lecture seule sur prod (1 colonne de
+    sofascore_id) et retourne les ids. Set vide en cas d'échec."""
+    cmd = (
+        "cd ~/api.auxotracker && set -a && source .env && set +a && "
+        f"MYSQL_PWD=\"$DB_PASSWORD\" mysql -h \"$DB_HOST\" -u \"$DB_USERNAME\" -N \"$DB_DATABASE\" "
+        f"-e \"{query}\" 2>/dev/null"
+    )
     try:
-        url = f"https://api.auxotracker.fr/api/sports/{sport_slug}/teams/with-logo"
-        r = requests.get(url, timeout=10)
-        if r.status_code == 200 and r.json().get("success"):
-            # sofascore_id est stocké en `string` côté DB (migration teams) —
-            # normaliser en int pour matcher les clés de team_ids (JSON Sofascore).
-            out = set()
-            for v in r.json().get("data", []):
-                try:
-                    out.add(int(v))
-                except (TypeError, ValueError):
-                    pass
-            return out
+        r = subprocess.run(["ssh", "-o", "BatchMode=yes", "sc2vagr6376@bouteille.o2switch.net", cmd],
+                           capture_output=True, text=True, timeout=60)
+        if r.returncode != 0:
+            raise RuntimeError(r.stderr.strip() or f"code {r.returncode}")
+        return {int(x) for x in r.stdout.split() if x.isdigit()}
     except Exception as e:
-        print(f"  ⚠️  Impossible de récupérer les équipes déjà logotées en prod: {e}", file=sys.stderr)
+        print(f"  ⚠️  Impossible de récupérer {what} en prod: {e}", file=sys.stderr)
     return set()
+
+
+def _fetch_teams_with_logo_from_prod() -> set:
+    """Équipes ayant un vrai logo en prod (team_logos/{id}.png). Lu en base et
+    non via /teams/with-logo : cet endpoint renvoie aussi des équipes sans logo
+    (orWhereHas non groupé) et celles à ancien nom de fichier (ex:
+    sig-strasbourg.png, absent du serveur), qui n'étaient donc jamais récupérées."""
+    return _fetch_sofascore_ids_via_ssh(
+        "SELECT sofascore_id FROM teams WHERE sofascore_id IS NOT NULL "
+        "AND img LIKE 'team_logos/%'",
+        "les équipes déjà logotées")
+
+
+def _fetch_leagues_with_logo_from_prod() -> set:
+    """Ligues ayant un vrai logo en prod (league_logos/{id}.png)."""
+    return _fetch_sofascore_ids_via_ssh(
+        "SELECT sofascore_id FROM leagues WHERE sofascore_id IS NOT NULL "
+        "AND img LIKE 'league_logos/%'",
+        "les ligues déjà logotées")
+
+
+def fetch_league_logos(driver: webdriver.Chrome, cache_dir: Path, unique_ids: dict, label: str) -> None:
+    """Logos des ligues du jour, dans {cache_dir}/league_logos/{uid}-light.png
+    (lu par LeagueLogoService.findCachedLeagueLogo). Avant, seul le tennis les
+    récupérait : les autres sports comptaient sur prod, bloquée par Sofascore."""
+    logos_dir = cache_dir / "league_logos"
+    logos_dir.mkdir(parents=True, exist_ok=True)
+    already_in_prod = _fetch_leagues_with_logo_from_prod()
+    todo = [uid for uid in unique_ids
+            if int(uid) not in already_in_prod
+            and not _is_real_image_file(logos_dir / f"{uid}-light.png")]
+    print(f"\n  📸 Logos ligues {label}: {len(todo)} à télécharger sur {len(unique_ids)}")
+    downloaded = 0
+    for uid in todo:
+        content = _browser_fetch_image(driver, f"https://api.sofascore.com/api/v1/unique-tournament/{uid}/image")
+        if content:
+            (logos_dir / f"{uid}-light.png").write_bytes(content)
+            downloaded += 1
+        _polite_sleep((1.0, 1.8))
+    print(f"  📊 Logos ligues téléchargés: {downloaded}/{len(todo)}")
 
 
 def fetch_team_logos(driver: webdriver.Chrome, cache_dir: Path, team_ids: dict, label: str) -> None:
@@ -412,7 +513,7 @@ def fetch_team_logos(driver: webdriver.Chrome, cache_dir: Path, team_ids: dict, 
     if total == 0:
         return
 
-    already_in_prod = _fetch_teams_with_logo_from_prod(label)
+    already_in_prod = _fetch_teams_with_logo_from_prod()
     if already_in_prod:
         print(f"  ⏭️  {len(already_in_prod)} équipe(s) déjà logotée(s) en prod — skip")
 
@@ -422,7 +523,7 @@ def fetch_team_logos(driver: webdriver.Chrome, cache_dir: Path, team_ids: dict, 
     skipped_prod = 0
     for i, (tid, name) in enumerate(team_ids.items(), 1):
         logo_file = logos_dir / f"{tid}.png"
-        if logo_file.exists():
+        if _is_real_image_file(logo_file):
             continue
         if tid in already_in_prod:
             skipped_prod += 1
@@ -433,12 +534,53 @@ def fetch_team_logos(driver: webdriver.Chrome, cache_dir: Path, team_ids: dict, 
         if content:
             logo_file.write_bytes(content)
             downloaded += 1
-        time.sleep(random.uniform(1.0, 1.8))
+        _polite_sleep((1.0, 1.8))
 
     if skipped_prod:
         print(f"  📊 Logos ignorés (déjà en prod): {skipped_prod}")
 
     print(f"  📊 Logos équipes téléchargés: {downloaded}/{total}")
+
+
+def _fetch_tennis_leagues_with_logo_from_prod() -> set:
+    """sofascore_id (unique-tournament) des ligues tennis qui ont déjà un logo
+    en base de prod. Le cache local est archivé à chaque fin de run, donc sans
+    ce check les ~100 logos de tournois du jour étaient retéléchargés à chaque
+    run. Pas d'endpoint API dédié : requête lecture seule via SSH (même
+    mécanisme que refresh_local_db_from_prod, le mot de passe reste côté
+    serveur). En cas d'échec, set vide = on retombe sur le comportement
+    d'avant (tout télécharger)."""
+    query = ("SELECT l.sofascore_id FROM leagues l JOIN sports s ON s.id = l.sport_id "
+             "WHERE s.slug = 'tennis' AND l.sofascore_id IS NOT NULL "
+             "AND l.img IS NOT NULL AND l.img <> ''")
+    cmd = (
+        "cd ~/api.auxotracker && set -a && source .env && set +a && "
+        f"MYSQL_PWD=\"$DB_PASSWORD\" mysql -h \"$DB_HOST\" -u \"$DB_USERNAME\" -N \"$DB_DATABASE\" "
+        f"-e \"{query}\" 2>/dev/null"
+    )
+    try:
+        r = subprocess.run(["ssh", "sc2vagr6376@bouteille.o2switch.net", cmd],
+                           capture_output=True, text=True, timeout=60)
+        if r.returncode != 0:
+            raise RuntimeError(r.stderr.strip() or f"code {r.returncode}")
+        out = set()
+        for line in r.stdout.splitlines():
+            try:
+                out.add(int(line.strip()))
+            except ValueError:
+                pass
+        return out
+    except Exception as e:
+        print(f"  ⚠️  Impossible de récupérer les tournois déjà logotés en prod: {e}", file=sys.stderr)
+    return set()
+
+
+# Tournois sans logo chez Sofascore (API + CDN en échec) : retenus 7 jours
+# pour ne pas les retenter à chaque run (~20s perdues par tournoi). Fichier à
+# la racine de sofascore_cache, hors des dossiers archivés (comme
+# STATS_404_BLACKLIST_PATH).
+TOURNAMENT_LOGO_MISSING_PATH = STORAGE_BASE / ".tennis_tournament_logo_missing.json"
+TOURNAMENT_LOGO_MISSING_TTL = 7 * 86400
 
 
 def fetch_tennis_tournament_logos(driver: webdriver.Chrome, unique_ids: dict) -> None:
@@ -456,12 +598,31 @@ def fetch_tennis_tournament_logos(driver: webdriver.Chrome, unique_ids: dict) ->
     logos_dir.mkdir(parents=True, exist_ok=True)
 
     total = len(unique_ids)
+    already_in_prod = _fetch_tennis_leagues_with_logo_from_prod()
     print(f"\n  📸 Fetch logos pour {total} tournois tennis...")
 
+    try:
+        missing = json.loads(TOURNAMENT_LOGO_MISSING_PATH.read_text()) if TOURNAMENT_LOGO_MISSING_PATH.exists() else {}
+    except Exception:
+        missing = {}
+    now = time.time()
+    missing = {k: v for k, v in missing.items() if now - v < TOURNAMENT_LOGO_MISSING_TTL}
+
     downloaded = 0
+    skipped_prod = 0
+    skipped_missing = 0
     for i, (uid, name) in enumerate(unique_ids.items(), 1):
         logo_file = logos_dir / f"{uid}-light.png"
-        if logo_file.exists():
+        if _is_real_image_file(logo_file):
+            continue
+        try:
+            if int(uid) in already_in_prod:
+                skipped_prod += 1
+                continue
+        except (TypeError, ValueError):
+            pass
+        if str(uid) in missing:
+            skipped_missing += 1
             continue
 
         img_url = f"https://api.sofascore.com/api/v1/unique-tournament/{uid}/image"
@@ -471,10 +632,21 @@ def fetch_tennis_tournament_logos(driver: webdriver.Chrome, unique_ids: dict) ->
                 logo_file.write_bytes(content)
                 downloaded += 1
                 print(f"  [{i}/{total}] {name} — logo téléchargé")
+            else:
+                missing[str(uid)] = time.time()
+                print(f"  [{i}/{total}] {name} — pas de logo (ignoré 7 jours)")
+                try:
+                    TOURNAMENT_LOGO_MISSING_PATH.write_text(json.dumps(missing))
+                except Exception:
+                    pass
         except Exception as e:
             print(f"  [{i}/{total}] {name} — erreur logo: {e}", file=sys.stderr)
-        time.sleep(random.uniform(1.0, 1.8))
+        _polite_sleep((1.0, 1.8))
 
+    if skipped_prod:
+        print(f"  ⏭️  Logos tournois ignorés (déjà en prod): {skipped_prod}")
+    if skipped_missing:
+        print(f"  ⏭️  Logos tournois ignorés (absents chez Sofascore, < 7 jours): {skipped_missing}")
     print(f"  📊 Logos tournois téléchargés: {downloaded}/{total}")
 
 
@@ -652,7 +824,7 @@ def fetch_tennis(driver: webdriver.Chrome, target_date: str, fetch_players: bool
     # n'a pas atteint le seuil normal (sinon perdu jusqu'au prochain run).
     # C'est le SEUL point du run qui archive réellement.
     maybe_run_prod_sync(force=True, archive=True, target_date=target_date)
-    # BDD locale (MAMP) remise à l'identique de prod une seule fois ici, en
+    # BDD locale (Docker) remise à l'identique de prod une seule fois ici, en
     # toute fin de run complet — plus simple et plus fiable que de la tenir
     # à jour incrémentalement en local pendant le run (demandé le 2026-10-15,
     # prod étant déjà la source de vérité via maybe_run_prod_sync ci-dessus).
@@ -1015,7 +1187,7 @@ def fetch_player_details(driver: webdriver.Chrome, player_ids: list, cache_dir: 
         img_meta_file = meta_dir / f"player_image_{pid}.meta"
         if pid in already_detailed_prod:
             print(f"    ⏭️  Image déjà en prod (joueur détaillé) — skip")
-        elif not logo_file.exists():
+        elif not _is_real_image_file(logo_file):
             # Check tombstone
             if img_meta_file.exists():
                 try:
@@ -1046,7 +1218,7 @@ def fetch_player_details(driver: webdriver.Chrome, player_ids: list, cache_dir: 
                 print(f"    ⚠️  Erreur image: {e}", file=sys.stderr)
 
         if made_request:
-            time.sleep(random.uniform(0.9, 1.8))
+            _polite_sleep((0.9, 1.8))
             # Pas d'appel à maybe_run_prod_sync() ici : le déclenchement se
             # fait désormais explicitement dans la boucle par lot de matchs
             # de fetch_tennis (voir MATCH_BATCH_SIZE) — un appel ici en plus
@@ -1081,7 +1253,7 @@ def fetch_player_rankings(driver: webdriver.Chrome, player_ids: list, cache_dir:
         if data and "rankings" in data:
             out_file.write_text(json.dumps(data, ensure_ascii=False))
             fetched += 1
-        time.sleep(random.uniform(0.9, 1.8))
+        _polite_sleep((0.9, 1.8))
         # Pas d'appel à maybe_run_prod_sync() ici — voir fetch_player_details.
         if i % 50 == 0:
             print(f"  [{i}/{total}] traités... ({fetched} nouveaux)")
@@ -1199,7 +1371,7 @@ def fetch_player_point_by_point_history(driver: webdriver.Chrome, player_ids: li
                     "_http_status": 404,
                     "_cached_at": int(time.time()),
                 }, ensure_ascii=False))
-            time.sleep(random.uniform(1.2, 2.2))
+            _polite_sleep((1.2, 2.2))
 
     for i, (pid, name) in enumerate(player_ids, 1):
         last_events_file = last_events_dir / f"last_events_{pid}.json"
@@ -1222,14 +1394,14 @@ def fetch_player_point_by_point_history(driver: webdriver.Chrome, player_ids: li
                 retry_queue_403.append((pid, name))
 
         if not data or "events" not in data:
-            time.sleep(random.uniform(1.2, 2.2))
+            _polite_sleep((1.2, 2.2))
             continue
 
         _process_player_events(data)
 
         if i % 50 == 0:
             print(f"  [{i}/{total}] traités... ({fetched} nouveaux, {skipped_cached} déjà en cache)")
-        time.sleep(random.uniform(1.0, 1.8))
+        _polite_sleep((1.0, 1.8))
         # Pas d'appel à maybe_run_prod_sync() ici — voir fetch_player_details.
 
     # Retry final : les joueurs dont le fetch team/{id}/events/last/0 a
@@ -1245,7 +1417,7 @@ def fetch_player_point_by_point_history(driver: webdriver.Chrome, player_ids: li
             if data and "events" in data:
                 retried_ok += 1
                 _process_player_events(data)
-            time.sleep(random.uniform(1.2, 2.2))
+            _polite_sleep((1.2, 2.2))
         print(f"  📊 Retry 403: {retried_ok}/{len(retry_queue_403)} récupérés avec succès")
 
     print(f"  📊 Point-by-point nouveaux: {fetched} | déjà en cache (skip): {skipped_cached}")
@@ -1275,7 +1447,7 @@ def fetch_h2h_and_odds_for_events(driver: webdriver.Chrome, events: list, cache_
             if data and "events" in data:
                 h2h_file.write_text(json.dumps(data, ensure_ascii=False))
                 h2h_ok += 1
-            time.sleep(random.uniform(0.9, 1.8))
+            _polite_sleep((0.9, 1.8))
 
         odds_file = odds_dir / f"odds_{event_id}.json"
         if not odds_file.exists():
@@ -1284,7 +1456,7 @@ def fetch_h2h_and_odds_for_events(driver: webdriver.Chrome, events: list, cache_
             if data and "markets" in data:
                 odds_file.write_text(json.dumps(data, ensure_ascii=False))
                 odds_ok += 1
-            time.sleep(random.uniform(0.9, 1.8))
+            _polite_sleep((0.9, 1.8))
 
         # Pas d'appel à maybe_run_prod_sync() ici — voir fetch_player_details.
         if i % 50 == 0:
@@ -1364,7 +1536,7 @@ def fetch_sport_standings(driver: webdriver.Chrome, cache_dir: Path, unique_ids:
                 neg = {"_negative_cache": True, "error": str(data), "fetched_at": datetime.now().isoformat()}
                 featured_file.write_text(json.dumps(neg, ensure_ascii=False))
                 print(f"  [{i}/{total}] {name} — featured-events KO (cache négatif)")
-            time.sleep(random.uniform(0.9, 1.8))
+            _polite_sleep((0.9, 1.8))
 
         if season_id is None:
             continue
@@ -1392,7 +1564,7 @@ def fetch_sport_standings(driver: webdriver.Chrome, cache_dir: Path, unique_ids:
             neg = {"_negative_cache": True, "error": str(data), "fetched_at": datetime.now().isoformat()}
             standings_file.write_text(json.dumps(neg, ensure_ascii=False))
             print(f"  [{i}/{total}] {name} — standings KO (cache négatif)")
-        time.sleep(random.uniform(0.9, 1.8))
+        _polite_sleep((0.9, 1.8))
 
     print(f"  📊 Standings mis en cache: {standings_count}/{total}")
 
@@ -1448,36 +1620,10 @@ def fetch_generic_scheduled_events(driver: webdriver.Chrome, cache_dir: Path, un
         else:
             cache_file.write_text(json.dumps({"_negative_cache": True, "fetched_at": datetime.now().isoformat()}, ensure_ascii=False))
 
-        time.sleep(random.uniform(0.7, 1.4))
+        _polite_sleep((0.7, 1.4))
 
     print(f"  📊 Total matchs {sport_label} du jour: {total_events}")
     return total_events
-
-
-def extract_team_ids_from_standings(cache_dir: Path) -> dict:
-    """
-    Scanne les fichiers standings_{leagueId}_{seasonId}.json déjà écrits par
-    fetch_sport_standings() pour en extraire l'id+nom de chaque équipe du
-    classement — le même périmètre que celui que la Phase 2 PHP traite
-    réellement pour les équipes (ImportSportFromCache::getTeamsFromStandingsCache
-    lit ces mêmes fichiers). Contrairement à extract_team_ids_from_event_files
-    (équipes des matchs du jour uniquement), on couvre ici TOUTES les équipes
-    du classement, y compris celles qui ne jouent pas aujourd'hui.
-    """
-    result = {}
-    for p in cache_dir.glob("standings_*_*.json"):
-        try:
-            data = json.loads(p.read_text())
-            if data.get("_negative_cache"):
-                continue
-            for group in data.get("standings", []):
-                for row in group.get("rows", []):
-                    team = row.get("team")
-                    if team and team.get("id"):
-                        result[team["id"]] = team.get("name", f"ID:{team['id']}")
-        except Exception:
-            pass
-    return result
 
 
 def fetch_team_players(driver: webdriver.Chrome, cache_dir: Path, team_ids: dict, label: str) -> None:
@@ -1500,22 +1646,41 @@ def fetch_team_players(driver: webdriver.Chrome, cache_dir: Path, team_ids: dict
         return
     print(f"\n  🧑‍🤝‍🧑 Fetch effectifs pour {total} équipes {label}...")
 
+    # Un 404 (Sofascore n'a pas d'effectif) est définitif pour la journée ; toute
+    # autre erreur (extension muette, 403) est retentée en fin de passe, puis au
+    # prochain run — sinon de grands clubs restent sans joueurs.
+    todo = []
+    for tid in team_ids:
+        try:
+            cached = json.loads((players_dir / f"{tid}.json").read_text())
+            if not cached.get("_negative_cache") or cached.get("status") == 404:
+                continue
+        except Exception:
+            pass
+        todo.append(tid)
+
     fetched = 0
-    for i, (tid, name) in enumerate(team_ids.items(), 1):
-        cache_file = players_dir / f"{tid}.json"
-        if cache_file.exists():
-            continue
-
-        url = f"https://www.sofascore.com/api/v1/team/{tid}/players"
-        data = fetch_json(driver, url)
-
-        if data and "error" not in data and data.get("players"):
-            cache_file.write_text(json.dumps(data, ensure_ascii=False))
-            fetched += 1
-        else:
-            neg = {"_negative_cache": True, "fetched_at": datetime.now().isoformat()}
-            cache_file.write_text(json.dumps(neg, ensure_ascii=False))
-        time.sleep(random.uniform(0.7, 1.4))
+    for attempt in range(2):
+        failed = []
+        for tid in todo:
+            url = f"https://www.sofascore.com/api/v1/team/{tid}/players"
+            data, status = fetch_json(driver, url, with_status=True)
+            cache_file = players_dir / f"{tid}.json"
+            if data and "error" not in data and data.get("players"):
+                cache_file.write_text(json.dumps(data, ensure_ascii=False))
+                fetched += 1
+            else:
+                # Réponse 200 sans joueurs = effectif vide, même sens qu'un 404.
+                status = 404 if status == 200 else status
+                neg = {"_negative_cache": True, "status": status, "fetched_at": datetime.now().isoformat()}
+                cache_file.write_text(json.dumps(neg, ensure_ascii=False))
+                if status != 404:
+                    failed.append(tid)
+            _polite_sleep((0.7, 1.4))
+        todo = failed
+        if not todo:
+            break
+        print(f"  🔁 {len(todo)} effectifs en échec{', nouvelle tentative' if attempt == 0 else ', à reprendre au prochain run'}")
 
     print(f"  📊 Effectifs équipes mis en cache: {fetched}/{total}")
 
@@ -1540,37 +1705,124 @@ def extract_player_ids_from_team_players_files(cache_dir: Path) -> dict:
     return ids
 
 
+# Joueurs sans photo chez Sofascore : retenus 7 jours, comme les logos de
+# tournois. À la racine de sofascore_cache, hors des dossiers archivés.
+PLAYER_IMAGE_MISSING_PATH = STORAGE_BASE / ".player_image_missing.json"
+PLAYER_IMAGE_MISSING_TTL = 7 * 86400
+# Échecs non définitifs d'affilée (403, extension muette) avant d'abandonner
+# les photos : insister pendant des heures sur un blocage ne sert à rien.
+PLAYER_IMAGE_MAX_FAILURES = 10
+PLAYER_IMAGE_WORKERS = 3
+
+
+def _fetch_players_with_image_from_prod() -> set:
+    """sofascore_id des joueurs qui ont déjà une photo en base de prod
+    (players.img), pour ne pas la re-télécharger. En cas d'échec SSH, set vide
+    = tout est téléchargé."""
+    query = ("SELECT sofascore_id FROM players WHERE sofascore_id IS NOT NULL "
+             "AND img IS NOT NULL AND img <> ''")
+    cmd = (
+        "cd ~/api.auxotracker && set -a && source .env && set +a && "
+        f"MYSQL_PWD=\"$DB_PASSWORD\" mysql -h \"$DB_HOST\" -u \"$DB_USERNAME\" -N \"$DB_DATABASE\" "
+        f"-e \"{query}\" 2>/dev/null"
+    )
+    try:
+        r = subprocess.run(["ssh", "-o", "BatchMode=yes", "sc2vagr6376@bouteille.o2switch.net", cmd],
+                           capture_output=True, text=True, timeout=60)
+        if r.returncode != 0:
+            raise RuntimeError(r.stderr.strip() or f"code {r.returncode}")
+        return {int(line) for line in r.stdout.split() if line.isdigit()}
+    except Exception as e:
+        print(f"  ⚠️  Impossible de lister les photos joueurs déjà en prod: {e}", file=sys.stderr)
+    return set()
+
+
+def _fetch_player_image(driver, pid):
+    """Retourne (contenu, absente). `absente` est vrai seulement si Sofascore a
+    confirmé qu'il n'y a pas de photo (404 ou placeholder 1x1) sur l'API et le
+    CDN — jamais sur un 403 ou une absence de réponse."""
+    confirmed = 0
+    hosts = getattr(driver, "image_hosts", ("api", "img"))
+    for host in hosts:
+        content = _browser_fetch_image_raw(driver, f"https://{host}.sofascore.com/api/v1/player/{pid}/image")
+        if content and len(content) >= MIN_REAL_IMAGE_BYTES:
+            return content, False
+        if content or getattr(driver, "last_binary_status", None) == 404:
+            confirmed += 1
+    return None, confirmed == len(hosts)
+
+
 def fetch_player_images(driver: webdriver.Chrome, cache_dir: Path, player_ids: dict, label: str) -> None:
     """
     Télécharge les images des joueurs listés dans team_players/*.json, via fetch
     navigateur (même contrainte 403 directe que les logos équipe/ligue/catégorie).
     Écrit dans {cache_dir}/player_images/{playerId}.png.
+
+    Ignore les photos déjà en cache local, déjà sur le serveur, ou absentes
+    chez Sofascore depuis moins de 7 jours.
     """
+    if not player_ids or os.environ.get("SKIP_LOGOS") == "1":
+        return
     images_dir = cache_dir / "player_images"
     images_dir.mkdir(parents=True, exist_ok=True)
 
-    total = len(player_ids)
-    if total == 0:
-        return
-    print(f"\n  📸 Fetch images joueurs pour {total} joueurs {label}...")
+    already_in_prod = _fetch_players_with_image_from_prod()
+    try:
+        missing = json.loads(PLAYER_IMAGE_MISSING_PATH.read_text()) if PLAYER_IMAGE_MISSING_PATH.exists() else {}
+    except Exception:
+        missing = {}
+    now = time.time()
+    missing = {k: v for k, v in missing.items() if now - v < PLAYER_IMAGE_MISSING_TTL}
+
+    in_cache = {p for p in player_ids if _is_real_image_file(images_dir / f"{p}.png")}
+    in_prod = {p for p in player_ids if p in already_in_prod} - in_cache
+    no_image = {p for p in player_ids if str(p) in missing} - in_cache - in_prod
+    todo = [p for p in player_ids if p not in in_cache and p not in in_prod and p not in no_image]
+
+    print(f"\n  📸 Photos joueurs {label}: {len(todo)} à télécharger sur {len(player_ids)} "
+          f"(ignorées: {len(in_prod)} déjà en prod, {len(in_cache)} en cache, {len(no_image)} sans photo)")
+
+    # En direct sur le CDN (non bloqué, voir CdnImageClient), 3 à la fois : les
+    # effectifs du foot représentent des dizaines de milliers de photos.
+    clients = threading.local()
+
+    def _one(pid):
+        if not hasattr(clients, "cdn"):
+            clients.cdn = CdnImageClient()
+        result = _fetch_player_image(clients.cdn, pid)
+        time.sleep(0.4)
+        return pid, result
 
     downloaded = 0
-    for i, (pid, name) in enumerate(player_ids.items(), 1):
-        img_file = images_dir / f"{pid}.png"
-        if img_file.exists():
-            continue
+    failures = 0
+    with ThreadPoolExecutor(PLAYER_IMAGE_WORKERS) as pool:
+        for start in range(0, len(todo), 60):
+            for pid, (content, absent) in pool.map(_one, todo[start:start + 60]):
+                if content:
+                    (images_dir / f"{pid}.png").write_bytes(content)
+                    downloaded += 1
+                    failures = 0
+                elif absent:
+                    missing[str(pid)] = time.time()
+                    failures = 0
+                else:
+                    failures += 1
+            try:
+                PLAYER_IMAGE_MISSING_PATH.write_text(json.dumps(missing))
+            except Exception:
+                pass
+            if failures >= PLAYER_IMAGE_MAX_FAILURES:
+                print(f"  ⛔ {failures} échecs d'affilée — arrêt des photos, le reste sera repris au prochain run", file=sys.stderr)
+                break
+            print(f"  [{min(start + 60, len(todo))}/{len(todo)}] photos traitées ({downloaded} téléchargées)")
 
-        img_url = f"https://api.sofascore.com/api/v1/player/{pid}/image"
-        content = _browser_fetch_image(driver, img_url)
-        if content:
-            img_file.write_bytes(content)
-            downloaded += 1
-        time.sleep(random.uniform(1.0, 1.8))
-
-    print(f"  📊 Images joueurs téléchargées: {downloaded}/{total}")
+    print(f"  📊 Photos joueurs téléchargées: {downloaded}/{len(todo)}")
 
 
-def fetch_sport_scheduled(driver: webdriver.Chrome, sport: str, target_date: str):
+def fetch_sport_scheduled(driver: webdriver.Chrome, sport: str, target_date: str, fetch_players: bool = True) -> bool:
+    """Retourne False si la 1re page du programme n'a pas pu être récupérée
+    (403 anti-bot, extension muette...) : rien d'exploitable, main() sort alors
+    en erreur au lieu d'annoncer un fetch réussi avec 0 tournoi."""
     cfg = SPORTS_CONFIG[sport]
     slug = cfg["sport_slug"]
     cache_subdir = cfg["cache_subdir"]
@@ -1588,10 +1840,14 @@ def fetch_sport_scheduled(driver: webdriver.Chrome, sport: str, target_date: str
 
         if data is None:
             print(f"  ❌ Échec page {page}", file=sys.stderr)
+            if page == 1:
+                return False
             break
 
         if "error" in data:
             print(f"  ⚠️  Erreur API page {page}: {data['error']}")
+            if page == 1:
+                return False
             # Write negative cache so PHP skips this page
             neg = {"_negative_cache": True, "error": data["error"], "fetched_at": datetime.now().isoformat()}
             (cache_dir / f"page_{page}.json").write_text(json.dumps(neg, ensure_ascii=False))
@@ -1609,30 +1865,36 @@ def fetch_sport_scheduled(driver: webdriver.Chrome, sport: str, target_date: str
         if not has_next:
             break
         page += 1
-        time.sleep(random.uniform(1.2, 2.2))
+        _polite_sleep((1.2, 2.2))
 
     print(f"  📊 Total: {total_tournaments} tournois sur {page} page(s)")
 
     # Fetch featured-events + standings for all unique tournaments via Chrome
     unique_ids = extract_unique_tournament_ids(cache_dir)
     if unique_ids:
-        fetch_sport_standings(driver, cache_dir, unique_ids)
-        # Fetch les matchs réellement programmés aujourd'hui (Phase 2 lira ces
-        # fichiers pour peupler la table matches — voir ImportsMatchesFromCache.php)
+        # Matchs du jour EN PREMIER : c'est ce qui presse, et ils peuvent être
+        # envoyés en prod sans attendre les classements (15 à 25 min au foot).
+        # Lus par ImportsMatchesFromCache.php pour peupler la table matches.
         fetch_generic_scheduled_events(driver, cache_dir, unique_ids, target_date, sport)
+        fetch_sport_standings(driver, cache_dir, unique_ids)
 
         # Logos des équipes apparaissant dans les matchs du jour (mêmes contraintes
         # que les logos de tournois : bloqué en HTTP direct, fetch navigateur requis)
         team_ids = extract_team_ids_from_event_files(cache_dir)
+        fetch_league_logos(driver, cache_dir, unique_ids, sport)
         fetch_team_logos(driver, cache_dir, team_ids, sport)
 
-        # Joueurs de chaque équipe du classement + leurs images (même contrainte
-        # 403 direct — fetch navigateur requis). Remplace l'ancienne commande PHP
-        # players:import-by-team qui appelait l'API en direct depuis le serveur.
-        standings_team_ids = extract_team_ids_from_standings(cache_dir)
-        fetch_team_players(driver, cache_dir, standings_team_ids, sport)
+        if not fetch_players:
+            print("  ⏭️  Effectifs et photos joueurs ignorés (--skip-players)")
+            return True
+
+        # Effectifs + photos des seules équipes qui jouent ce jour-là, pas de tout
+        # le classement (foot du 2026-07-27 : 648 équipes au lieu de 6506).
+        fetch_team_players(driver, cache_dir, team_ids, sport)
         player_ids = extract_player_ids_from_team_players_files(cache_dir)
         fetch_player_images(driver, cache_dir, player_ids, sport)
+
+    return True
 
 
 # ---------------------------------------------------------------------------
@@ -1795,84 +2057,28 @@ def maybe_run_prod_sync(force: bool = False, archive: bool = False, target_date=
         _cleanup_stale_sync_lock()
 
 
-def _read_env_values(env_path: Path, keys: list) -> dict:
-    """Lecture minimale d'un fichier .env (pas de dépendance externe) : ne
-    gère que des lignes `CLE=valeur` simples, suffisant pour DB_*."""
-    out = {}
-    try:
-        for line in env_path.read_text().splitlines():
-            line = line.strip()
-            if not line or line.startswith("#") or "=" not in line:
-                continue
-            k, _, v = line.partition("=")
-            k = k.strip()
-            if k in keys:
-                out[k] = v.strip().strip('"').strip("'")
-    except Exception as e:
-        print(f"  ⚠️  Impossible de lire {env_path}: {e}", file=sys.stderr)
-    return out
-
-
-LOCAL_MYSQL_BIN = os.environ.get(
-    "LOCAL_MYSQL_BIN",
-    "/Applications/MAMP/Library/bin/mysql80/bin/mysql" if Path("/Applications/MAMP/Library/bin/mysql80/bin/mysql").exists() else "mysql",
-)
+LOCAL_SYNC_SCRIPT = PROJECT_DIR.parent / "scripts" / "sync-prod-to-local.sh"
 
 
 def refresh_local_db_from_prod() -> None:
-    """Remet la BDD locale (MAMP) à l'identique de prod via un mysqldump
-    distant + import local — plus simple et plus fiable que de la tenir à
-    jour incrémentalement en local pendant le run, maintenant que prod est de
-    toute façon la seule source de vérité (voir maybe_run_prod_sync). Appelé
-    une seule fois, à la toute fin d'un run complet (demandé le 2026-10-15).
-    Le mot de passe prod n'est jamais lu localement ni mis en argument de
-    commande : mysqldump tourne côté serveur, qui source son propre .env."""
-    print("\n💾 Rafraîchissement de la BDD locale (MAMP) depuis un dump prod...")
-
-    remote_dump = "/tmp/auxotracker_refresh_dump.sql"
-    dump_cmd = (
-        "cd ~/api.auxotracker && set -a && source .env && set +a && "
-        f"MYSQL_PWD=\"$DB_PASSWORD\" mysqldump -h \"$DB_HOST\" -u \"$DB_USERNAME\" "
-        f"--single-transaction --quick --no-tablespaces \"$DB_DATABASE\" > {remote_dump}"
-    )
-    if not _run(["ssh", "sc2vagr6376@bouteille.o2switch.net", dump_cmd], timeout=300):
-        print("  ⚠️  Dump prod échoué — BDD locale non rafraîchie", file=sys.stderr)
+    """Remet l'environnement local (Docker, docker-compose.local.yml) à
+    l'identique de prod via scripts/sync-prod-to-local.sh : dump MariaDB prod
+    (lecture seule) importé dans le conteneur `db`, puis rsync des images
+    storage/app/public. Appelé une seule fois, à la toute fin d'un run complet.
+    Remplace l'ancien import direct dans MAMP (port 8889), retiré depuis le
+    passage du local sous Docker. Échoue proprement (message, pas de crash)
+    si Docker ou le conteneur db ne répond pas."""
+    print("\n💾 Rafraîchissement de la BDD locale (Docker) depuis un dump prod...")
+    if not LOCAL_SYNC_SCRIPT.exists():
+        print(f"  ⚠️  {LOCAL_SYNC_SCRIPT} introuvable — BDD locale non rafraîchie", file=sys.stderr)
         return
-
-    local_dump = PROJECT_DIR / "storage" / "app" / ".tmp_auxotracker_refresh_dump.sql"
-    if not _run(["scp", f"sc2vagr6376@bouteille.o2switch.net:{remote_dump}", str(local_dump)], timeout=300):
-        print("  ⚠️  Téléchargement du dump prod échoué — BDD locale non rafraîchie", file=sys.stderr)
-        _run(["ssh", "sc2vagr6376@bouteille.o2switch.net", f"rm -f {remote_dump}"], timeout=30)
+    if subprocess.run(["docker", "info"], capture_output=True).returncode != 0:
+        print("  ⚠️  Docker ne répond pas — BDD locale non rafraîchie", file=sys.stderr)
         return
-    _run(["ssh", "sc2vagr6376@bouteille.o2switch.net", f"rm -f {remote_dump}"], timeout=30)
-
-    local_env = _read_env_values(PROJECT_DIR / ".env", ["DB_HOST", "DB_PORT", "DB_DATABASE", "DB_USERNAME", "DB_PASSWORD"])
-    db_host = local_env.get("DB_HOST", "127.0.0.1")
-    db_port = local_env.get("DB_PORT", "3306")
-    db_name = local_env.get("DB_DATABASE", "auxotracker")
-    db_user = local_env.get("DB_USERNAME", "root")
-    db_pass = local_env.get("DB_PASSWORD", "root")
-
-    mysql_base = [LOCAL_MYSQL_BIN, "-h", db_host, "-P", db_port, "-u", db_user]
-    local_env_vars = {"MYSQL_PWD": db_pass}
-    recreate_sql = f"DROP DATABASE IF EXISTS `{db_name}`; CREATE DATABASE `{db_name}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;"
-    if not _run(mysql_base + ["-e", recreate_sql], timeout=30, env=local_env_vars):
-        print("  ⚠️  Recréation de la base locale échouée — BDD locale non rafraîchie", file=sys.stderr)
-        local_dump.unlink(missing_ok=True)
-        return
-
-    try:
-        with open(local_dump, "rb") as f:
-            result = subprocess.run(mysql_base + [db_name], stdin=f, cwd=PROJECT_DIR,
-                                     env={**os.environ, **local_env_vars}, timeout=300)
-        if result.returncode == 0:
-            print("  ✅ BDD locale rafraîchie depuis prod")
-        else:
-            print("  ⚠️  Import du dump en local échoué", file=sys.stderr)
-    except Exception as e:
-        print(f"  ⚠️  Erreur import dump local: {e}", file=sys.stderr)
-    finally:
-        local_dump.unlink(missing_ok=True)
+    if _run(["bash", str(LOCAL_SYNC_SCRIPT)], timeout=900):
+        print("  ✅ BDD locale rafraîchie depuis prod")
+    else:
+        print("  ⚠️  sync-prod-to-local.sh a échoué — BDD locale non rafraîchie", file=sys.stderr)
 
 
 def main():
@@ -1885,6 +2091,12 @@ def main():
                         help="selenium (défaut, Chrome headless) ou extension "
                              "(pont WebSocket vers l'extension Chrome — nécessite "
                              "Chrome ouvert avec chrome_extension_sofascore chargée)")
+    parser.add_argument("--skip-players", action="store_true",
+                        help="Sports hors tennis : ne pas fetcher les effectifs ni les photos "
+                             "des joueurs (une requête par équipe puis par joueur)")
+    parser.add_argument("--player-images-only", action="store_true",
+                        help="Seulement les photos des joueurs des effectifs déjà en cache, "
+                             "en direct sur le CDN (ni Chrome ni extension)")
     args = parser.parse_args()
 
     target_date = args.date
@@ -1897,6 +2109,22 @@ def main():
 
     print(f"🚀 fetch_sofascore_cache.py — sport(s): {sports_to_fetch}, date: {target_date}, transport: {args.transport}")
 
+    if args.player_images_only:
+        for sp in sports_to_fetch:
+            if SPORTS_CONFIG[sp]["mode"] == "scheduled_tournaments":
+                cache_dir = STORAGE_BASE / SPORTS_CONFIG[sp]["cache_subdir"] / target_date
+                fetch_player_images(CdnImageClient(), cache_dir,
+                                    extract_player_ids_from_team_players_files(cache_dir), sp)
+        print("\n✅ Photos joueurs terminées.")
+        return
+
+    global DELAY_SCALE
+    default_scale = "1.0"
+    try:
+        DELAY_SCALE = float(os.environ.get("TENNIS_DELAY_SCALE", default_scale))
+    except ValueError:
+        DELAY_SCALE = float(default_scale)
+
     if args.transport == "extension":
         driver = ExtensionBridge()
         print("⏳ En attente de connexion de l'extension Chrome (ouvrez Chrome avec "
@@ -1906,19 +2134,24 @@ def main():
         driver = build_driver()
         warm_session(driver)
 
+    failed_sports = []
     try:
         for sport in sports_to_fetch:
             cfg = SPORTS_CONFIG[sport]
             if cfg["mode"] == "live_featured":
                 fetch_tennis(driver, target_date)
-            else:
-                fetch_sport_scheduled(driver, sport, target_date)
+            elif not fetch_sport_scheduled(driver, sport, target_date, fetch_players=not args.skip_players):
+                failed_sports.append(sport)
 
     finally:
         if (ExtensionBridge is not None and isinstance(driver, ExtensionBridge)):
             pass  # rien à fermer : le WS reste ouvert le temps du process
         else:
             driver.quit()
+
+    if failed_sports:
+        print(f"\n❌ Programme du jour non récupéré pour : {', '.join(failed_sports)}", file=sys.stderr)
+        sys.exit(1)
 
     print("\n✅ Fetch terminé.")
 

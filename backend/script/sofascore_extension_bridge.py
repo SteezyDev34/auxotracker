@@ -42,6 +42,9 @@ class ExtensionBridge:
         self._server = None
         self._ws = None  # connexion extension courante (une seule à la fois)
         self._pending: dict[str, Queue] = {}
+        # Statut HTTP du dernier fetch_binary : distingue une image absente
+        # (404) d'un blocage ou d'une extension muette (403, None).
+        self.last_binary_status: Optional[int] = None
         self._extension_ready = threading.Event()
         self._started = threading.Event()
         self._thread = threading.Thread(target=self._run_loop, daemon=True)
@@ -74,7 +77,10 @@ class ExtensionBridge:
                     self._ws = None
                     self._extension_ready.clear()
 
-        self._server = await websockets.serve(handler, self.host, self.port)
+        # max_size : la limite par défaut (1 Mo) coupait la connexion sur les
+        # grosses réponses (effectifs des grands clubs, JSON + base64).
+        self._server = await websockets.serve(
+            handler, self.host, self.port, max_size=32 * 1024 * 1024)
         print(f"[Bridge] En écoute sur ws://{self.host}:{self.port}")
         self._started.set()
         await self._server.wait_closed()
@@ -107,7 +113,9 @@ class ExtensionBridge:
         return self._ws is not None and self._extension_ready.is_set()
 
     def _request(self, url: str, timeout: float) -> Optional[dict]:
-        if not self._ws:
+        # Chrome coupe régulièrement le service worker de l'extension : il se
+        # reconnecte seul (alarme toutes les ~25 s), on l'attend au lieu d'échouer.
+        if not self._extension_ready.wait(timeout=40) or not self._ws:
             return None
         req_id = uuid.uuid4().hex
         q: Queue = Queue()
@@ -159,10 +167,15 @@ class ExtensionBridge:
         """Équivalent des helpers _browser_fetch_image() — pour logos/images."""
         for attempt in range(1, retries + 1):
             result = self._request(url, timeout)
+            self.last_binary_status = result.get("status") if result else None
             if result and result.get("ok") and result.get("data_b64"):
                 try:
                     return base64.b64decode(result["data_b64"])
                 except Exception:
                     pass
+            # 404 = l'image n'existe pas : réessayer ne change rien et coûtait
+            # ~10s par image manquante (3 tentatives + gap de 2s côté extension).
+            if result and result.get("status") == 404:
+                break
             time.sleep(1.5)
         return None

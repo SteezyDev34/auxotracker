@@ -5,63 +5,51 @@ description: Importe tous les sports (football, tennis, basketball, baseball, fu
 
 # Import tous les sports — Cycle complet
 
-Lance le cycle complet pour tous les sports : fetch Chrome (local) → sync vers le serveur o2switch → import-from-cache sur le serveur. Aucun import n'est fait en local (pas de BDD locale accessible sans Docker).
+Tennis d'abord (cycle automatisé, voir `/import-tennis`), puis les 8 sports d'équipe, qui suivent tous le même déroulé (`script/cache_team_sport.sh`, voir `/import-football`). Aucun import des sports d'équipe en BDD locale.
 
 ## Instructions
 
-### 1. Phase 1 : cache local pour tous les sports (fetch Chrome headless)
-```bash
-BACKEND="/Volumes/WORKSPACE/NEW BET TRACKER/backend"
-cd "$BACKEND"
+### 0. Prérequis
+Demander à l'utilisateur de confirmer que Chrome est ouvert avec l'extension `backend/script/chrome_extension_sofascore/` chargée. Tous les sports utilisent la même connexion : **un seul fetch à la fois**, jamais en parallèle.
 
-echo "⚽ Football cache..." && FOOTBALL_FORCE=1 bash script/cache_football.sh 2>&1 | tail -10
-echo "🎾 Tennis cache..." && TENNIS_FORCE=1 bash script/cache_tennis.sh 2>&1 | tail -10
-echo "🏀 Basketball cache..." && BASKETBALL_FORCE=1 bash script/cache_basketball.sh 2>&1 | tail -10
-echo "⚾ Baseball cache..." && BASEBALL_FORCE=1 bash script/cache_baseball.sh 2>&1 | tail -10
-echo "🏟️ Futsal cache..." && FUTSAL_FORCE=1 bash script/cache_futsal.sh 2>&1 | tail -10
-echo "🤾 Handball cache..." && HANDBALL_FORCE=1 bash script/cache_handball.sh 2>&1 | tail -10
-echo "🏒 Ice Hockey cache..." && ICE_HOCKEY_FORCE=1 bash script/cache_ice_hockey.sh 2>&1 | tail -10
-echo "🏉 Rugby cache..." && RUGBY_FORCE=1 bash script/cache_rugby.sh 2>&1 | tail -10
-echo "🏐 Volleyball cache..." && VOLLEYBALL_FORCE=1 bash script/cache_volleyball.sh 2>&1 | tail -10
+Choisir la date du run (`YYYY-MM-DD`, aujourd'hui par défaut) et garder **la même** à toutes les étapes. Lancer chaque étape en arrière-plan : le tout prend plusieurs heures.
+
+### 1. Tennis
+```bash
+cd "/Users/steezy/Projets/auxotracker/backend"
+TENNIS_FORCE=1 TENNIS_TRANSPORT=extension bash script/cache_tennis.sh
+```
+Sync, import prod et BDD locale se font tout seuls.
+
+### 2. Passe A : matchs, ligues, équipes de tous les sports d'équipe
+Chaque sport est envoyé et importé dès que son fetch est fini. Un sport en échec est signalé et sauté, sans envoi ni import.
+```bash
+cd "/Users/steezy/Projets/auxotracker/backend"
+D=YYYY-MM-DD
+for s in football basketball handball volleyball ice-hockey rugby futsal baseball; do
+  k=${s//-/_}; P=$(echo "$k" | tr a-z A-Z)
+  env "${P}_FORCE=1" "${P}_PLAYERS=0" "${P}_DATE=$D" bash script/cache_$k.sh \
+    && SKIP_ARCHIVE=1 bash script/send_cache_and_archive.sh ${k}_schedule \
+    && ssh sc2vagr6376@bouteille.o2switch.net "cd ~/api.auxotracker && php artisan sport:import-from-cache $s $D --force --import-teams --download-logos" < /dev/null \
+    || echo "❌ $s en échec"
+done
 ```
 
-### 2. Sync + archive vers le serveur (tous les sports d'un coup)
+### 3. Passe B : joueurs et photos, puis envoi final avec archivage
+Même boucle, sans `_PLAYERS=0` ni `SKIP_ARCHIVE=1`. Très longue au premier run, les photos déjà en prod sont ignorées ensuite.
 ```bash
-cd "/Volumes/WORKSPACE/NEW BET TRACKER/backend"
-bash script/send_cache_and_archive.sh football_schedule tennis_leagues tennis_players tennis_schedule basketball_schedule baseball_schedule futsal_schedule handball_schedule ice_hockey_schedule rugby_schedule volleyball_schedule 2>&1 | tail -20
+cd "/Users/steezy/Projets/auxotracker/backend"
+D=YYYY-MM-DD
+for s in football basketball handball volleyball ice-hockey rugby futsal baseball; do
+  k=${s//-/_}; P=$(echo "$k" | tr a-z A-Z)
+  env "${P}_FORCE=1" "${P}_DATE=$D" bash script/cache_$k.sh \
+    && bash script/send_cache_and_archive.sh ${k}_schedule \
+    && ssh sc2vagr6376@bouteille.o2switch.net "cd ~/api.auxotracker && php artisan sport:import-from-cache $s $D --force --import-teams --download-logos" < /dev/null \
+    || echo "❌ $s en échec"
+done
 ```
 
-### 3. Import sur le serveur (Phase 2 : cache → BDD, par sport)
-```bash
-SSH="ssh sc2vagr6376@bouteille.o2switch.net"
+### 4. Report
+Un tableau avec une ligne par sport : statut, ligues, équipes, matchs, joueurs, erreurs.
 
-echo "🎾 Import tennis..." && $SSH "cd ~/api.auxotracker && php artisan tennis:import-from-cache --force --download-images --download-logos" 2>&1 | tail -10
-echo "⚽ Import football..." && $SSH "cd ~/api.auxotracker && php artisan sport:import-from-cache football --force --import-teams --download-logos" 2>&1 | tail -10
-echo "🏀 Import basketball..." && $SSH "cd ~/api.auxotracker && php artisan sport:import-from-cache basketball --force --import-teams --download-logos" 2>&1 | tail -10
-echo "⚾ Import baseball..." && $SSH "cd ~/api.auxotracker && php artisan sport:import-from-cache baseball --force --import-teams --download-logos" 2>&1 | tail -10
-echo "🏟️ Import futsal..." && $SSH "cd ~/api.auxotracker && php artisan sport:import-from-cache futsal --force --import-teams --download-logos" 2>&1 | tail -10
-echo "🤾 Import handball..." && $SSH "cd ~/api.auxotracker && php artisan sport:import-from-cache handball --force --import-teams --download-logos" 2>&1 | tail -10
-echo "🏒 Import ice hockey..." && $SSH "cd ~/api.auxotracker && php artisan sport:import-from-cache ice-hockey --force --import-teams --download-logos" 2>&1 | tail -10
-echo "🏉 Import rugby..." && $SSH "cd ~/api.auxotracker && php artisan sport:import-from-cache rugby --force --import-teams --download-logos" 2>&1 | tail -10
-echo "🏐 Import volleyball..." && $SSH "cd ~/api.auxotracker && php artisan sport:import-from-cache volleyball --force --import-teams --download-logos" 2>&1 | tail -10
-echo "✅ Tous les imports terminés"
-```
-
-When done, present a summary table:
-
-| Sport | Statut | Ligues | Équipes | Erreurs |
-|-------|--------|--------|---------|---------|
-| ⚽ Football | ... | ... | ... | ... |
-| 🎾 Tennis | ... | ... | ... | ... |
-| 🏀 Basketball | ... | ... | ... | ... |
-| ⚾ Baseball | ... | ... | ... | ... |
-| 🏟️ Futsal | ... | ... | ... | ... |
-| 🤾 Handball | ... | ... | ... | ... |
-| 🏒 Hockey sur glace | ... | ... | ... | ... |
-| 🏉 Rugby | ... | ... | ... | ... |
-| 🏐 Volleyball | ... | ... | ... | ... |
-
-**Important**:
-- Aucun import n'est fait en local (pas de BDD locale accessible sans Docker) — tout se joue en Phase 2 sur le serveur.
-- Tennis garde sa commande dédiée (`tennis:import-from-cache`) ; tous les autres sports passent par la commande générique `sport:import-from-cache {sport}`.
-- Ces scripts lisent uniquement depuis le cache — aucun appel direct à l'API Sofascore en production (contrainte 403 déjà documentée).
+**Important** : la prod n'appelle jamais l'API Sofascore (403), elle lit uniquement le cache synchronisé.
