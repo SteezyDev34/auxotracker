@@ -12,7 +12,7 @@ Envoie les fichiers cache locaux vers le serveur de production via `ljdsync`, en
 Run the sync script. If specific sport directories are provided as arguments, pass them to the script; otherwise sync everything.
 
 ```bash
-BACKEND="/Volumes/WORKSPACE/NEW BET TRACKER/backend"
+BACKEND="/Users/steezy/Projets/auxotracker/backend"
 cd "$BACKEND"
 
 # Si des sports sont précisés en argument, les passer au script

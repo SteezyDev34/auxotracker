@@ -1,0 +1,18 @@
+# HTTPS local avec la CA interne de Caddy (persistée dans le volume caddy_data).
+# Pour que le navigateur fasse confiance au certificat, voir docker/caddy-root.crt
+{
+	local_certs
+}
+
+auxotracker.lan {
+	# Vite n'accepte que localhost comme Host -> on le réécrit
+	reverse_proxy frontend:5173 {
+		header_up Host localhost
+	}
+}
+
+api.auxotracker.lan {
+	reverse_proxy api:80 {
+		header_up X-Forwarded-Proto https
+	}
+}

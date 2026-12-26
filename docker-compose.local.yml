@@ -1,0 +1,73 @@
+# Environnement local autonome (OrbStack / Docker Desktop).
+# Usage : docker compose -f docker-compose.local.yml up -d
+#   Frontend : https://auxotracker.lan      (ou http://localhost:5173)
+#   API      : https://api.auxotracker.lan  (ou http://localhost:8000)
+#   -> nécessite dans /etc/hosts : 127.0.0.1 auxotracker.lan api.auxotracker.lan
+#   MariaDB  : localhost:3307 (auxotracker / auxotracker)
+# Synchro des données de prod : scripts/sync-prod-to-local.sh
+name: auxotracker
+
+services:
+  db:
+    image: mariadb:11.4
+    restart: unless-stopped
+    environment:
+      MARIADB_ROOT_PASSWORD: root
+      MARIADB_DATABASE: auxotracker
+      MARIADB_USER: auxotracker
+      MARIADB_PASSWORD: auxotracker
+      TZ: Europe/Paris
+    command: ["--max-allowed-packet=256M", "--character-set-server=utf8mb4", "--collation-server=utf8mb4_unicode_ci"]
+    ports:
+      - "3307:3306"
+    volumes:
+      - db_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 5s
+      retries: 20
+
+  api:
+    build:
+      context: ./backend/docker/php83
+    restart: unless-stopped
+    environment:
+      TZ: Europe/Paris
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "8000:80"
+    volumes:
+      - ./backend:/var/www/html
+      - ./backend/docker/apache/local.conf:/etc/apache2/sites-enabled/000-default.conf
+
+  frontend:
+    image: node:20-alpine
+    restart: unless-stopped
+    working_dir: /app
+    environment:
+      VITE_API_URL: https://api.auxotracker.lan/api
+      VITE_API_BASE_URL: https://api.auxotracker.lan
+    command: sh -c "([ -x node_modules/.bin/vite ] || (npm ci --no-audit --no-fund && git checkout -- yarn.lock 2>/dev/null; true)) && npx vite --host 0.0.0.0 --port 5173"
+    ports:
+      - "5173:5173"
+    volumes:
+      - ./frontend:/app
+      - frontend_node_modules:/app/node_modules
+
+  proxy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on: [api, frontend]
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./docker/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+
+volumes:
+  caddy_data:
+  db_data:
+  frontend_node_modules:
