@@ -190,13 +190,17 @@ def _block_until(timestamp: float) -> None:
     BLOCK_FILE.write_text(str(int(timestamp)))
 
 
+def _notify_unblock(*args: str) -> None:
+    subprocess.Popen(["/bin/bash", str(Path(__file__).parent / "sofascore_unblock.sh"), *args],
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+
+
 def _wait_unblocked(seconds: float) -> None:
     """Pause, écourtée si l'utilisateur a fait la vérification dans Chrome et l'a
     confirmé dans Telegram (voir sofascore_unblock.sh, BLOCK_FILE = 0)."""
     end = time.time() + seconds
     _block_until(end)
-    subprocess.Popen(["/bin/bash", str(Path(__file__).parent / "sofascore_unblock.sh")],
-                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    _notify_unblock()
     while time.time() < end:
         time.sleep(3)
         try:
@@ -231,6 +235,7 @@ def _guarded_fetch(bridge, url: str, retries: int):
         if status is not None and status != 403:
             print("  ▶️  Sofascore répond de nouveau, reprise")
             _block_until(0)  # expiré : le contrôle des paris fera un rattrapage
+            _notify_unblock("ok")
             _refusals = 0
             return data, status
     _block_until(time.time() + 2 * 3600)

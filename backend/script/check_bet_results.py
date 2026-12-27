@@ -174,6 +174,7 @@ def main():
         f.close()
     if until is not None and checks:
         BLOCK_FILE.unlink(missing_ok=True)
+        subprocess.run(["/bin/bash", str(ROOT / "script" / "sofascore_unblock.sh"), "ok"])
 
     payload = json.dumps({"matches": matches, "results": results})
     if a.save:
