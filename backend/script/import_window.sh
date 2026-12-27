@@ -11,7 +11,7 @@ set -uo pipefail
 # n'arrête pas les autres ; ce qui manque est repris au run suivant.
 #
 # Usage : import_window.sh [sport...]        (défaut : les 8 sports)
-#   SQUADS_MAX=800  effectifs lus au plus par sport et par run (0 = tous)
+#   SQUADS_MAX=400  effectifs lus au plus par sport et par run (0 = tous)
 #   STAGES="matches players images"   étapes à faire
 #   WITH_TENNIS=1   lance l'import tennis du jour à la fin
 
@@ -21,7 +21,7 @@ HOST="sc2vagr6376@bouteille.o2switch.net"
 CACHE="storage/app/sofascore_cache"
 SPORTS=("$@"); [[ $# -eq 0 ]] && SPORTS=(football basketball ice-hockey handball volleyball rugby futsal baseball)
 STAGES="${STAGES:-matches players images}"
-SQUADS_MAX="${SQUADS_MAX:-800}"
+SQUADS_MAX="${SQUADS_MAX:-400}"
 mkdir -p .locks script/logs
 LOG="script/logs/import_window_$(date +%Y-%m-%d_%H-%M-%S).log"
 exec > >(tee -a "$LOG") 2>&1
@@ -39,6 +39,7 @@ command -v caffeinate >/dev/null && caffeinate -i -w $$ &
 DATES=""; for i in 0 1 2 3 4 5 6 7; do DATES="$DATES${DATES:+,}$(date -v+${i}d +%Y-%m-%d)"; done
 TODAY="${DATES%%,*}"
 FAILED=()
+BLOCKED=0   # 1 : Sofascore refuse nos requêtes, ne plus rien lui demander pendant ce run
 
 api_ok() { [[ "$(curl -s -m 20 -o /dev/null -w '%{http_code}' -H 'Accept: application/json' https://api.auxotracker.fr/api/user)" == "401" ]]; }
 
@@ -74,7 +75,10 @@ send() {
 for stage in $STAGES; do
     log "════ Étape $stage"
     for sport in "${SPORTS[@]}"; do
+        if [[ $BLOCKED -eq 1 && "$stage" != "images" ]]; then FAILED+=("$stage/$sport"); continue; fi
         log "── $stage : $sport"
+        # Un contrôle de résultats peut tenir l'extension une minute : attendre un peu.
+        for _ in $(seq 1 36); do lsof -nP -iTCP:9998 -sTCP:LISTEN >/dev/null 2>&1 || break; sleep 5; done
         if [[ "$stage" != "images" ]] && lsof -nP -iTCP:9998 -sTCP:LISTEN >/dev/null 2>&1; then
             log "❌ L'extension Chrome est déjà utilisée par un autre import"; FAILED+=("$stage/$sport"); continue
         fi
@@ -84,12 +88,17 @@ for stage in $STAGES; do
             images)  OPTS="--images-only" ;;
         esac
         /usr/bin/python3 -W ignore -u script/fetch_sofascore_cache.py --sport "$sport" --dates "$DATES" \
-            --phase "$stage" --max-squads "$SQUADS_MAX" --transport extension || { log "⚠️ $sport : récupération incomplète"; FAILED+=("$stage/$sport"); }
+            --phase "$stage" --max-squads "$SQUADS_MAX" --transport extension
+        code=$?
+        [[ $code -eq 43 ]] && { BLOCKED=1; log "⛔ Sofascore bloque les requêtes : la suite est reportée au prochain run"; }
+        [[ $code -ne 0 ]] && { log "⚠️ $sport : récupération incomplète"; FAILED+=("$stage/$sport"); }
         send "$sport" "$OPTS" || FAILED+=("envoi $stage/$sport")
     done
 done
 
-if [[ "${WITH_TENNIS:-0}" == "1" ]]; then
+if [[ "${WITH_TENNIS:-0}" == "1" && $BLOCKED -eq 1 ]]; then
+    log "⏭️  Tennis reporté : Sofascore bloque les requêtes"; FAILED+=("tennis")
+elif [[ "${WITH_TENNIS:-0}" == "1" ]]; then
     log "════ Tennis"
     TENNIS_FORCE=1 TENNIS_TRANSPORT=extension TENNIS_FETCH_DATE="$TODAY" bash script/cache_tennis.sh || log "⚠️ Tennis terminé avec une erreur (voir son journal)"
 fi

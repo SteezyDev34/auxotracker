@@ -141,6 +141,103 @@ def build_driver() -> webdriver.Chrome:
     return driver
 
 
+# L'extension ne sert qu'un script à la fois, et un import dure des heures. Le
+# contrôle des résultats des paris (check_bet_results.py) dépose donc ses demandes
+# ici quand un import occupe l'extension : un fichier .req (l'URL) par demande,
+# l'import y répond entre deux requêtes par un .json {"status", "data"}.
+RESULT_REQUESTS_DIR = Path(__file__).parent.parent / ".locks" / "result_requests"
+_last_requests_check = 0.0
+
+
+def _serve_result_requests(bridge) -> None:
+    global _last_requests_check
+    if time.time() - _last_requests_check < 5:
+        return
+    _last_requests_check = time.time()
+    try:
+        pending = [f for f in RESULT_REQUESTS_DIR.glob("*.req") if not f.name.startswith("._")][:6]
+        for req in pending:
+            url, age = req.read_text().strip(), time.time() - req.stat().st_mtime
+            req.unlink()
+            if age > 600 or not url.startswith(("https://www.sofascore.com/api/v1/event/", "https://www.sofascore.com/api/v1/team/")):
+                continue
+            data, status = bridge.fetch_json(url, retries=1, with_status=True)
+            tmp = req.with_suffix(".tmp")
+            tmp.write_text(json.dumps({"status": status, "data": data}))
+            os.replace(tmp, req.with_suffix(".json"))
+    except Exception as e:  # ne doit jamais interrompre l'import
+        print(f"  ⚠️ demandes de résultats : {e}", file=sys.stderr)
+
+
+# Protection de l'import continu contre le blocage de Sofascore (403 sur tout après
+# une heure de requêtes sans interruption, nuit du 2026-12-27). Insister ne sert à
+# rien : après BLOCK_AFTER refus d'affilée on ne demande plus rien pendant la pause,
+# puis on retente une seule requête. Toujours refusé après la dernière pause : sortie
+# avec EXIT_BLOCKED, et import_window.sh n'interroge plus Sofascore pendant ce run.
+# BLOCK_FILE contient l'heure de fin de pause, respectée par check_bet_results.py.
+BLOCK_FILE = Path(__file__).parent.parent / ".locks" / "sofascore_blocked"
+BLOCK_AFTER = 4
+BLOCK_PAUSES = (30 * 60, 60 * 60)
+EXIT_BLOCKED = 43
+BREAK_EVERY, BREAK_SECONDS = 400, 5 * 60  # souffler régulièrement
+GUARD_BLOCKS = False  # activé par main() pour l'import continu ; le tennis a ses propres pauses
+_refusals = 0
+_requests_done = 0
+
+
+def _block_until(timestamp: float) -> None:
+    BLOCK_FILE.parent.mkdir(parents=True, exist_ok=True)
+    BLOCK_FILE.write_text(str(int(timestamp)))
+
+
+def _wait_unblocked(seconds: float) -> None:
+    """Pause, écourtée si l'utilisateur a fait la vérification dans Chrome et l'a
+    confirmé dans Telegram (voir sofascore_unblock.sh, BLOCK_FILE = 0)."""
+    end = time.time() + seconds
+    _block_until(end)
+    subprocess.Popen(["/bin/bash", str(Path(__file__).parent / "sofascore_unblock.sh")],
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    while time.time() < end:
+        time.sleep(3)
+        try:
+            if BLOCK_FILE.read_text().strip() == "0":
+                print("  👤 Vérification faite par l'utilisateur")
+                return
+        except OSError:
+            pass
+
+
+def _guarded_fetch(bridge, url: str, retries: int):
+    global _refusals, _requests_done
+    _requests_done += 1
+    if _requests_done % BREAK_EVERY == 0:
+        print(f"  ☕ {_requests_done} requêtes — pause de {BREAK_SECONDS // 60} min")
+        end = time.time() + BREAK_SECONDS
+        while time.time() < end:
+            _serve_result_requests(bridge)
+            time.sleep(5)
+    data, status = bridge.fetch_json(url, retries=1 if _refusals else retries, with_status=True)
+    if status != 403:
+        if status is not None:
+            _refusals = 0
+        return data, status
+    _refusals += 1
+    if _refusals < BLOCK_AFTER:
+        return data, status
+    for seconds in BLOCK_PAUSES:
+        print(f"  ⏸️  Sofascore refuse {_refusals} requêtes d'affilée — pause de {seconds // 60} min")
+        _wait_unblocked(seconds)
+        data, status = bridge.fetch_json(url, retries=1, with_status=True)
+        if status is not None and status != 403:
+            print("  ▶️  Sofascore répond de nouveau, reprise")
+            _block_until(0)  # expiré : le contrôle des paris fera un rattrapage
+            _refusals = 0
+            return data, status
+    _block_until(time.time() + 2 * 3600)
+    print("  ⛔ Sofascore refuse toujours — arrêt, le reste au prochain run", file=sys.stderr)
+    sys.exit(EXIT_BLOCKED)
+
+
 def fetch_json(driver, url: str, retries: int = 3, with_status: bool = False):
     """Execute a fetch() inside the Sofascore page context and return parsed JSON.
 
@@ -153,6 +250,10 @@ def fetch_json(driver, url: str, retries: int = 3, with_status: bool = False):
     (--transport extension) — même signature d'appel dans les deux cas.
     """
     if (ExtensionBridge is not None and isinstance(driver, ExtensionBridge)):
+        _serve_result_requests(driver)
+        if GUARD_BLOCKS:
+            data, status = _guarded_fetch(driver, url, retries)
+            return (data, status) if with_status else data
         return driver.fetch_json(url, retries=retries, with_status=with_status)
 
     script = """
@@ -2019,6 +2120,8 @@ def fetch_sport_scheduled(driver: webdriver.Chrome, sport: str, target_date: str
 DB_SPORT_IDS = {"football": 3, "basketball": 4, "rugby": 5, "handball": 8, "ice-hockey": 9,
                 "baseball": 10, "volleyball": 13, "futsal": 17}
 SEASON_MAX_PAGES = 80
+# Ligues dont on lit le calendrier par run ; les suivantes au prochain run.
+CALENDARS_MAX = 150
 
 
 def _fetch_season_calendar(driver, cache_dir: Path, uid, name: str, season) -> str:
@@ -2089,6 +2192,9 @@ def _window_matches(driver, sport: str, dates: list, memory: "ReadMemory") -> bo
 
     todo = [u for u in tournaments if not memory.recent("seasons", u)]
     print(f"\n🗓️  {sport} — calendrier complet de {len(todo)} ligue(s) (sur {len(tournaments)}, les autres lues depuis < 7 jours)")
+    if len(todo) > CALENDARS_MAX:
+        print(f"  ({len(todo) - CALENDARS_MAX} reportée(s) au prochain run)")
+        todo = todo[:CALENDARS_MAX]
     failures = 0
     for i, uid in enumerate(todo, 1):
         print(f"  [{i}/{len(todo)}] {tournaments[uid]}")
@@ -2394,7 +2500,8 @@ def main():
         print("\n✅ Photos joueurs terminées.")
         return
 
-    global DELAY_SCALE
+    global DELAY_SCALE, GUARD_BLOCKS
+    GUARD_BLOCKS = bool(window_dates)
     default_scale = "1.0"
     try:
         DELAY_SCALE = float(os.environ.get("TENNIS_DELAY_SCALE", default_scale))
