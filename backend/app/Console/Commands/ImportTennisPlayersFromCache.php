@@ -568,7 +568,9 @@ class ImportTennisPlayersFromCache extends Command
             }
 
             if (isset($playerDetails['height'])) {
-                $updates['height'] = $playerDetails['height'];
+                // Sofascore donne des mètres (1.91), la colonne est en cm
+                $height = (float) $playerDetails['height'];
+                $updates['height'] = (int) round($height < 3 ? $height * 100 : $height);
             }
 
             if (isset($playerDetails['weight'])) {

@@ -5,6 +5,7 @@ import { SportService } from "@/service/SportService";
 import { format, parseISO, startOfWeek, endOfWeek } from "date-fns";
 import { fr } from "date-fns/locale";
 import AddBetDialog from "./AddBetDialog.vue";
+import BetPlayers from "./BetPlayers.vue";
 import Button from "primevue/button";
 import Chip from "primevue/chip";
 import Tooltip from "primevue/tooltip";
@@ -647,8 +648,8 @@ async function resolvePending() {
     const count = res.resolved ?? 0;
     toast.add({
       severity: count > 0 ? 'success' : 'info',
-      summary: count > 0 ? `${count} pari(s) résolu(s)` : 'Aucun pari résolu',
-      detail: res.output?.split('\n').filter(l => l.trim()).pop() ?? '',
+      summary: res.requested ? 'Contrôle demandé' : count > 0 ? `${count} pari(s) résolu(s)` : 'Aucun pari résolu',
+      detail: res.requested ? 'Les résultats arrivent dans quelques minutes.' : res.output?.split('\n').filter(l => l.trim()).pop() ?? '',
       life: 4000,
     });
     if (count > 0) await loadBets();
@@ -870,13 +871,18 @@ async function resolvePending() {
                               </div>
                             </div>
                             <div
-                              class="text-xs text-surface-600 dark:text-surface-400 mb-2 whitespace-pre-line"
+                              class="flex items-center justify-center gap-2 mb-2"
                             >
-                              {{
-                                bet.events[0].market ||
-                                bet.events[0].type ||
-                                "Marché non spécifié"
-                              }}
+                              <BetPlayers :players="bet.events[0].players" />
+                              <div
+                                class="text-xs text-surface-600 dark:text-surface-400 whitespace-pre-line"
+                              >
+                                {{
+                                  bet.events[0].market ||
+                                  bet.events[0].type ||
+                                  "Marché non spécifié"
+                                }}
+                              </div>
                             </div>
                           </div>
                         </div>
@@ -999,14 +1005,17 @@ async function resolvePending() {
                                 </div>
                               </div>
 
-                              <div
-                                class="text-xs text-surface-600 dark:text-surface-400 whitespace-pre-line"
-                              >
-                                {{
-                                  event.market ||
-                                  event.type ||
-                                  "Marché non spécifié"
-                                }}
+                              <div class="flex items-center gap-2">
+                                <BetPlayers :players="event.players" />
+                                <div
+                                  class="text-xs text-surface-600 dark:text-surface-400 whitespace-pre-line"
+                                >
+                                  {{
+                                    event.market ||
+                                    event.type ||
+                                    "Marché non spécifié"
+                                  }}
+                                </div>
                               </div>
                               <div v-if="event.odd" class="flex justify-end">
                                 <Chip

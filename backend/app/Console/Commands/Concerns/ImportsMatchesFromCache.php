@@ -56,7 +56,12 @@ trait ImportsMatchesFromCache
         // PHP — 403 confirmé — d'où le passage par Chrome headless en amont).
         // ⚠️ Ne PAS lire featured_events_*.json ici : c'est un seul match "à la une"
         // par tournoi (souvent hors-date, parfois déjà terminé), pas le programme du jour.
-        $eventFiles = glob($cacheDirectory . '/tournament_events_*.json');
+        // season_events_{uid}.json : calendrier restant de la saison (même format),
+        // écrit par import_window.sh. Lu avant le programme du jour, plus frais.
+        $eventFiles = array_merge(
+            glob($cacheDirectory . '/season_events_*.json') ?: [],
+            glob($cacheDirectory . '/tournament_events_*.json') ?: []
+        );
 
         if (empty($eventFiles)) {
             $this->line("📌 Aucun fichier tournament_events_*.json dans le cache ({$sportSlug}) — aucun match à importer");
@@ -82,8 +87,12 @@ trait ImportsMatchesFromCache
                     continue;
                 }
 
+                $this->seasonFile = str_starts_with(basename($eventFile), 'season_events_');
                 foreach ($events as $event) {
                     $this->persistMatchFromCacheEvent($event, $sofascoreSportId, $sportId, $sportSlug, $force, $stats);
+                }
+                if (!$this->seasonFile) {
+                    $this->flagMovedMatches(basename($cacheDirectory), $events, $sportId ?? $sofascoreSportId);
                 }
             } catch (\Exception $e) {
                 $stats['matches_errors']++;
@@ -97,6 +106,40 @@ trait ImportsMatchesFromCache
         $this->line("✅ Matchs {$sportSlug} traités: {$stats['matches_processed']} | créés: {$stats['matches_created']} | màj: {$stats['matches_updated']} | déjà à jour: {$stats['matches_unchanged']} | ignorés: {$stats['matches_skipped']}");
 
         return $stats;
+    }
+
+    /** Fichier en cours = calendrier de saison (et non programme du jour). */
+    private bool $seasonFile = false;
+
+    /** L'id du tournoi en cours est un uniqueTournament (unique tous sports confondus). */
+    private bool $tournamentIdIsGlobal = false;
+
+    /** Équipes et ligues déjà vérifiées pendant ce run. */
+    private array $knownTeams = [];
+    private array $knownLeagues = [];
+
+    /**
+     * Un match encore en base à cette date mais absent du programme relu de son
+     * tournoi a changé de jour : masqué (statut "moved") jusqu'à ce que sa
+     * nouvelle date soit lue. Les heures proches de minuit sont laissées de côté,
+     * le programme Sofascore étant découpé en jours UTC.
+     */
+    private function flagMovedMatches(string $date, array $events, int $sportId): void
+    {
+        $tournamentId = $events[0]['tournament']['uniqueTournament']['id'] ?? null;
+        if (!$tournamentId || !preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) {
+            return;
+        }
+        $moved = MatchModel::where('sport_id', $sportId)
+            ->where('tournament_sofascore_id', $tournamentId)
+            ->where('match_start_date', $date)
+            ->whereBetween('match_start_time', ['03:00:00', '21:59:59'])
+            ->whereNotIn('event_id', array_column($events, 'id'))
+            ->where(fn ($q) => $q->whereNull('status')->orWhere('status', 'notstarted'))
+            ->update(['status' => 'moved']);
+        if ($moved) {
+            $this->line("   [match] {$moved} match(s) déplacé(s) hors du {$date} (tournoi {$tournamentId})");
+        }
     }
 
     private function persistMatchFromCacheEvent(
@@ -138,6 +181,7 @@ trait ImportsMatchesFromCache
             $team1Id          = $homeTeam['id'] ?? null;
             $team2Id          = $awayTeam['id'] ?? null;
             $tournamentSofaId = $event['tournament']['uniqueTournament']['id'] ?? $event['tournament']['id'] ?? null;
+            $this->tournamentIdIsGlobal = isset($event['tournament']['uniqueTournament']['id']);
             $tournamentName   = $event['tournament']['uniqueTournament']['name'] ?? $event['tournament']['name'] ?? null;
             $slug             = $event['slug'] ?? '';
             $customId         = $event['customId'] ?? '';
@@ -162,6 +206,7 @@ trait ImportsMatchesFromCache
                     'team_2_sofascore_id'     => $team2Id,
                     'match_start_date'        => $eventDt->format('Y-m-d'),
                     'match_start_time'        => $eventDt->format('H:i:s'),
+                    'status'                  => $statusType,
                     'tournament_sofascore_id' => $tournamentSofaId,
                     'sport_id'                => $sportId ?? $sofascoreSportId,
                     'sofascore_link'          => $sofascoreLink,
@@ -188,7 +233,8 @@ trait ImportsMatchesFromCache
 
             if ($record->wasRecentlyCreated) {
                 $stats['matches_created']++;
-                ActivityLogger::matchCreated("event #{$eventId}", $record->id, $sportSlug, "{$sportSlug}:import-from-cache", ['event_id' => $eventId, 'link' => $sofascoreLink]);
+                // Des milliers de matchs par saison : pas une ligne de journal chacun.
+                $this->seasonFile || ActivityLogger::matchCreated("event #{$eventId}", $record->id, $sportSlug, "{$sportSlug}:import-from-cache", ['event_id' => $eventId, 'link' => $sofascoreLink]);
             } elseif ($record->wasChanged()) {
                 $stats['matches_updated']++;
             } else {
@@ -225,7 +271,8 @@ trait ImportsMatchesFromCache
         // jouant dans un tournoi jamais créé laisse le match sans compétition.
         $league = $this->ensureLeagueExists($tournamentSofascoreId, $tournamentName, $sportId);
 
-        if (Team::where('sofascore_id', $sofascoreTeamId)->exists()) {
+        if (isset($this->knownTeams[$sofascoreTeamId]) || Team::where('sofascore_id', $sofascoreTeamId)->exists()) {
+            $this->knownTeams[$sofascoreTeamId] = true;
             return;
         }
         if (empty($teamName) || !$league) {
@@ -243,7 +290,11 @@ trait ImportsMatchesFromCache
             $team->leagues()->syncWithoutDetaching([$league->id]);
 
             try {
-                app(\App\Services\TeamLogoService::class)->ensureTeamLogo($team);
+                // Uniquement si le logo est dans le cache : sinon le service tente
+                // Sofascore en direct, bloqué ici (7 s perdues par équipe).
+                if (is_file("{$this->cacheDirectory}/team_logos/{$sofascoreTeamId}.png")) {
+                    app(\App\Services\TeamLogoService::class)->ensureTeamLogo($team);
+                }
             } catch (\Throwable $e) {
                 Log::warning('team_logo_from_match_import_failed', [
                     'team_id' => $team->id,
@@ -278,13 +329,25 @@ trait ImportsMatchesFromCache
             return null;
         }
 
+        if (isset($this->knownLeagues[$tournamentSofascoreId])) {
+            return $this->knownLeagues[$tournamentSofascoreId];
+        }
+
         try {
             $league = League::where('sofascore_id', $tournamentSofascoreId)
                 ->where('sport_id', $sportId)
                 ->first();
 
+            // Ligue connue mais rangée sous un autre sport (anciens imports) : la
+            // réutiliser et corriger son sport, sinon elle est créée en double et
+            // ses matchs s'affichent deux fois (hockey, 2026-12-27).
+            if (!$league && $this->tournamentIdIsGlobal) {
+                $league = League::where('sofascore_id', $tournamentSofascoreId)->orderBy('id')->first();
+                $league?->update(['sport_id' => $sportId]);
+            }
+
             if ($league) {
-                return $league;
+                return $this->knownLeagues[$tournamentSofascoreId] = $league;
             }
 
             $leagueName = $tournamentName ?: 'Compétition inconnue';

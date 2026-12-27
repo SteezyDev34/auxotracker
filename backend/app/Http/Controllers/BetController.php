@@ -63,7 +63,7 @@ class BetController extends Controller
         }
 
         $bets = $query->orderBy('bet_date', 'desc')->get();
-        $bets = $query->orderBy('bet_date', 'desc')->get();
+        \App\Services\BetPlayers::attach($bets->pluck('events')->flatten());
 
         return response()->json([
             'success' => true,
@@ -583,15 +583,10 @@ class BetController extends Controller
             })
             ->values();
 
-        $tipsters = Bet::select('bet_code')
-            ->distinct()
-            ->whereIn('bankroll_id', $userBankrollIds)
-            ->whereIn('bankroll_id', $userBankrollIds)
-            ->pluck('bet_code')
-            ->filter()
-            ->map(function ($tipster) {
-                return ['label' => ucfirst($tipster), 'value' => $tipster];
-            })
+        $tipsters = Tipster::whereIn('id', Bet::whereIn('bankroll_id', $userBankrollIds)->whereNotNull('tipster_id')->select('tipster_id'))
+            ->orderBy('name')
+            ->get()
+            ->map(fn ($tipster) => ['label' => $tipster->name, 'value' => $tipster->id])
             ->values();
 
         return response()->json([
@@ -640,22 +635,8 @@ class BetController extends Controller
 
         $validatedData = $validator->validated();
 
-        // Résolution du tipster : par ID (doit appartenir à l'user) ou par nom (créé si inconnu)
-        $tipsterId = null;
-        if (!empty($validatedData['tipster_id'])) {
-            $tipster = \App\Models\Tipster::where('id', $validatedData['tipster_id'])
-                ->where('user_id', $user->id)
-                ->first();
-            if ($tipster) {
-                $tipsterId = $tipster->id;
-            }
-        } elseif (!empty($validatedData['tipster_name'])) {
-            $tipster = \App\Models\Tipster::firstOrCreate(
-                ['user_id' => $user->id, 'name' => $validatedData['tipster_name']],
-                ['is_active' => true, 'link' => '']
-            );
-            $tipsterId = $tipster->id;
-        }
+        // Tipster de l'utilisateur, par ID ou par nom (créé si inconnu)
+        $tipsterId = Tipster::resolveForUser($user->id, $validatedData['tipster_id'] ?? $validatedData['tipster_name'] ?? null, true)?->id;
 
         // Bankroll par défaut si non spécifiée
         $bankrollId = $validatedData['bankroll_id'] ?? null;
@@ -700,6 +681,9 @@ class BetController extends Controller
         $sportIds = collect($validatedData['events'])->pluck('sport_id')->filter()->unique()->values();
         $bet->sport_id = $sportIds->count() === 1 ? $sportIds->first() : null;
         $bet->save();
+
+        // Relier tout de suite le pari à son match (sans jamais bloquer l'enregistrement)
+        rescue(fn () => \Illuminate\Support\Facades\Artisan::call('bets:due'));
 
         return response()->json([
             'success' => true,
@@ -817,22 +801,6 @@ class BetController extends Controller
 
         $userBankrollIds = UserBankroll::where('user_id', $user->id)->pluck('id')->toArray();
 
-        // Normaliser l'entrée 'tipster' en 'tipster_id' attendu par la validation
-        if (!isset($input['tipster_id'])) {
-            $input['tipster_id'] = null;
-            if (isset($input['tipster'])) {
-                // Si l'appelant fournit un ID numérique
-                if (is_numeric($input['tipster'])) {
-                    $input['tipster_id'] = (int) $input['tipster'];
-                } else {
-                        // Tenter de résoudre par nom ou slug (insensible à la casse)
-                        $term = mb_strtolower(trim($input['tipster']));
-                        $found = Tipster::whereRaw('LOWER(name) = ?', [$term])
-                            ->first();
-                        $input['tipster_id'] = $found ? $found->id : null;
-                }
-            }
-        }
         // Validation similaire à store(), limitée aux bankrolls de l'utilisateur Auxobot
         $validator = Validator::make($input, [
             'bet_date' => 'required|date',
@@ -870,6 +838,9 @@ class BetController extends Controller
             $bankrollId = $defaultBankroll->id;
         }
 
+        // Tipster de l'utilisateur du bot, créé s'il n'existe pas encore
+        $tipster = Tipster::resolveForUser($user->id, $validatedData['tipster_id'] ?? $input['tipster'] ?? null, true);
+
         // Créer le pari
         $betData = [
             'bet_date' => $validatedData['bet_date'],
@@ -877,7 +848,8 @@ class BetController extends Controller
             'bet_code' => $validatedData['bet_code'],
             'result' => $validatedData['result'] ?? 'pending',
             'stake' => $validatedData['stake'],
-            'bankroll_id' => $bankrollId
+            'bankroll_id' => $bankrollId,
+            'tipster_id' => $tipster?->id,
         ];
 
         $bet = Bet::create($betData);
@@ -912,7 +884,10 @@ class BetController extends Controller
         }
         $bet->save();
 
-        return response()->json(['success' => true, 'message' => 'Pari créé par Auxobot', 'data' => $bet->load(['sport', 'events.sport', 'events.team1', 'events.team2', 'events.league.country'])], 201);
+        // Relier tout de suite le pari à son match (sans jamais bloquer l'enregistrement)
+        rescue(fn () => \Illuminate\Support\Facades\Artisan::call('bets:due'));
+
+        return response()->json(['success' => true, 'message' => 'Pari créé par Auxobot', 'data' => $bet->load(['sport', 'tipster', 'events.sport', 'events.team1', 'events.team2', 'events.league.country'])], 201);
     }
 
     public function updateAuxobot(Request $request, int $id): JsonResponse
@@ -1187,26 +1162,15 @@ class BetController extends Controller
      */
     public function resolve(Request $request): JsonResponse
     {
-        $days   = (int) ($request->get('days', 30));
-        $dryRun = $request->boolean('dry_run');
-        $betIds = $request->get('bet_ids');
-
-        $params = ['--days' => $days];
-        if ($dryRun) $params['--dry-run'] = true;
-        if ($betIds) $params['--bet-ids'] = $betIds;
-
-        \Illuminate\Support\Facades\Artisan::call('bets:resolve', $params);
-        $output = \Illuminate\Support\Facades\Artisan::output();
-
-        // Compter les paris mis à jour
-        $resolved = 0;
-        if (preg_match('/(\d+) résolu/', $output, $m)) $resolved = (int)$m[1];
+        // La prod ne peut pas interroger Sofascore : le Mac fait le contrôle à son prochain
+        // passage (toutes les 5 min, script/check_bet_results.py).
+        \Illuminate\Support\Facades\Cache::put('bets:check_all', true, now()->addDay());
 
         return response()->json([
-            'success'  => true,
-            'output'   => $output,
-            'resolved' => $resolved,
-            'dry_run'  => $dryRun,
+            'success'   => true,
+            'requested' => true,
+            'resolved'  => 0,
+            'output'    => 'Contrôle demandé : résultats dans quelques minutes',
         ]);
     }
 }

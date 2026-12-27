@@ -59,21 +59,21 @@ class StakeRecommendationService
 
         // Si on souhaite récupérer les pertes et qu'un tipster est fourni
         if ($recover_losses && !empty($params['tipster'])) {
-            $tipParam = $params['tipster'];
-            $tipsterModel = null;
-
-            if (is_numeric($tipParam)) {
-                $tipsterModel = Tipster::find((int)$tipParam);
-            } else {
-                $term = mb_strtolower(trim($tipParam));
-                $tipsterModel = Tipster::whereRaw('LOWER(name) = ?', [$term])->first();
-            }
+            $tipsterModel = Tipster::resolveForUser($user->id, $params['tipster']);
 
             $tipsterId = $tipsterModel ? $tipsterModel->id : null;
             if ($tipsterId) {
+                // Une perte n'est reprise qu'une fois : elle est ignorée dès qu'un pari du
+                // tipster a été enregistré après son résultat. Si ce pari perd à son tour,
+                // sa propre mise contient déjà la perte précédente.
+                $lastPlacedAt = Bet::whereIn('bankroll_id', $bankrollIds)
+                    ->where('tipster_id', $tipsterId)
+                    ->max('created_at');
+
                 $lastLostBet = Bet::whereIn('bankroll_id', $bankrollIds)
                     ->where('tipster_id', $tipsterId)
                     ->where('result', 'lost')
+                    ->when($lastPlacedAt, fn ($query) => $query->where('updated_at', '>=', $lastPlacedAt))
                     ->orderBy('bet_date', 'desc')
                     ->orderBy('id', 'desc')
                     ->first();
@@ -96,7 +96,7 @@ class StakeRecommendationService
         $gain_voulu = $target_gain + $gain_manque;
         $stake = ($odds - 1.0) > 0.0 ? round($gain_voulu / ($odds - 1.0), 2) : round($gain_voulu, 2);
 
-        $message = $recover_losses ? "pour gagner {$target_percentage}% + pertes récentes" : "pour gagner {$target_percentage}%";
+        $message = $last_lost_bet ? "pour gagner {$target_percentage}% + pertes récentes" : "pour gagner {$target_percentage}%";
 
         return [
             'recommended_stake' => $stake,
