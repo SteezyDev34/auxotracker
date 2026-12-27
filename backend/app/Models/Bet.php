@@ -83,9 +83,8 @@ class Bet extends Model
 
     public function scopeByTipster($query, $tipsters)
     {
-        // Pour l'instant, on utilise le bet_code comme tipster
         if (!empty($tipsters)) {
-            $query->whereIn('bet_code', $tipsters);
+            $query->whereIn('tipster_id', $tipsters);
         }
         return $query;
     }
