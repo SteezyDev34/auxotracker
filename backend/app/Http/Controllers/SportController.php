@@ -6,6 +6,7 @@ use App\Models\Sport;
 use App\Models\League;
 use App\Models\Team;
 use App\Models\TennisPlayerStatsNotFound;
+use App\Services\BookmakerTeamNames;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Auth;
@@ -567,5 +568,25 @@ class SportController extends Controller
                 'error' => $e->getMessage()
             ], 500);
         }
+    }
+
+    /**
+     * Noms donnés par un bookmaker aux deux équipes d'un match qu'il affiche :
+     * enregistrés en surnoms si le match est reconnu sans ambiguïté en base.
+     */
+    public function reportBookmakerNames(Request $request, int $sportId, BookmakerTeamNames $service): JsonResponse
+    {
+        $v = $request->validate([
+            'kickoff' => 'required|integer|min:1',
+            'team_1' => 'required|array|min:1|max:4',
+            'team_2' => 'required|array|min:1|max:4',
+            'team_1.*' => 'required|string|max:191',
+            'team_2.*' => 'required|string|max:191',
+        ]);
+
+        return response()->json([
+            'success' => true,
+            'added' => $service->enregistrer($sportId, $v['kickoff'], [$v['team_1'], $v['team_2']]),
+        ]);
     }
 }
