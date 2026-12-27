@@ -2,6 +2,7 @@
 
 namespace App\Models;
 
+use App\Services\LossRecoveryService;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -27,6 +28,19 @@ class Bet extends Model
         'global_odds' => 'decimal:2',
         'bet_date' => 'datetime'
     ];
+
+    /** Pari ajouté, corrigé ou supprimé : suivi du rattrapage à jour, sans bloquer l'enregistrement. */
+    protected static function booted(): void
+    {
+        $sync = function (Bet $bet) {
+            $tipster = $bet->tipster_id ? Tipster::find($bet->tipster_id) : null;
+            if ($tipster?->recovery_since) {
+                rescue(fn () => LossRecoveryService::sync($tipster, (int) $bet->bankroll_id));
+            }
+        };
+        static::saved($sync);
+        static::deleted($sync);
+    }
 
     // Relations
     public function sport(): BelongsTo

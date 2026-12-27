@@ -56,13 +56,19 @@ class StakeRecommendationService
 
         $gain_manque = 0.0;
         $last_lost_bet = null;
+        $recovery = null;
 
         // Si on souhaite récupérer les pertes et qu'un tipster est fourni
         if ($recover_losses && !empty($params['tipster'])) {
             $tipsterModel = Tipster::resolveForUser($user->id, $params['tipster']);
 
             $tipsterId = $tipsterModel ? $tipsterModel->id : null;
-            if ($tipsterId) {
+            if ($tipsterModel && $tipsterModel->recovery_since && count($bankrollIds) === 1) {
+                // Rattrapage par paliers : seul l'objectif monte, la perte n'est pas ajoutée à la mise.
+                $recovery = LossRecoveryService::sync($tipsterModel, (int) $bankrollIds[0]);
+                $target_percentage += $recovery['percentage'] - LossRecoveryService::BASE;
+                $target_gain = round($bankroll * ($target_percentage / 100.0), 2);
+            } elseif ($tipsterId) {
                 // Une perte n'est reprise qu'une fois : elle est ignorée dès qu'un pari du
                 // tipster a été enregistré après son résultat. Si ce pari perd à son tour,
                 // sa propre mise contient déjà la perte précédente.
@@ -98,6 +104,10 @@ class StakeRecommendationService
 
         $message = $last_lost_bet ? "pour gagner {$target_percentage}% + pertes récentes" : "pour gagner {$target_percentage}%";
 
+        if ($recovery && $recovery['loss'] > 0) {
+            $message .= ' (' . number_format($recovery['loss'], 2, ',', '') . ' € à rattraper)';
+        }
+
         return [
             'recommended_stake' => $stake,
             'bankroll' => round($bankroll, 2),
@@ -106,6 +116,8 @@ class StakeRecommendationService
             'gain_voulu' => round($gain_voulu, 2),
             'odds' => $odds,
             'last_lost_bet_id' => $last_lost_bet ? $last_lost_bet->id : null,
+            'target_percentage' => $target_percentage,
+            'loss_to_recover' => $recovery ? $recovery['loss'] : null,
             'message' => $message
         ];
     }

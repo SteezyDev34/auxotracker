@@ -4,6 +4,7 @@ namespace App\Console\Commands;
 
 use App\Console\Commands\Concerns\LoadsPendingBets;
 use App\Services\BetSettler;
+use App\Services\LossRecoveryService;
 use Carbon\Carbon;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
@@ -76,6 +77,9 @@ class BetsSettle extends Command
                 // where result=pending : ne jamais écraser un résultat saisi entre-temps.
                 DB::table('bets')->where('id', $betId)->where('result', 'pending')->update(['result' => $final, 'updated_at' => now()]);
             }
+        }
+        if (!$this->option('dry-run')) {
+            rescue(fn () => LossRecoveryService::syncAll());
         }
         $this->info(sprintf('%d gagné(s), %d perdu(s), %d remboursé(s), %d en attente', $count['win'], $count['lost'], $count['void'], $count['attente']));
         return 0;
