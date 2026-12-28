@@ -204,7 +204,11 @@ class ImportSportFromCache extends Command
         $allTournaments = $this->loadTournamentsFromCache();
         $this->line("📊 Total brut de tournois chargés: " . count($allTournaments));
 
-        if (empty($allTournaments)) {
+        // Des effectifs peuvent arriver sans programme du jour (étape "players"
+        // relancée seule) : il faut quand même importer leurs joueurs.
+        $hasSquads = $importTeams && (glob($this->cacheDirectory . '/team_players/*.json') ?: []);
+
+        if (empty($allTournaments) && !$hasSquads) {
             $this->warn("⚠️ Aucun tournoi trouvé dans le cache pour la date {$date}.");
             $this->warn("   Exécutez d'abord: php artisan {$this->sportSlug}:import-from-schedule {$date}");
             $this->displayStats();
