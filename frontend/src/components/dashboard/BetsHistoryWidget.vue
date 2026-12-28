@@ -11,6 +11,7 @@ import Chip from "primevue/chip";
 import Tooltip from "primevue/tooltip";
 import { useToast } from "primevue/usetoast";
 import { useBetResults } from "@/composables/useBetResults";
+import { marketLabel } from "@/composables/useMarketLabel";
 import { useLayout } from "@/layout/composables/layout";
 import { useAuth } from "@/composables/useAuth";
 
@@ -342,7 +343,7 @@ function getEventMatchName(event) {
 
 // Obtenir les informations du marché pour un événement
 function getEventMarketInfo(event) {
-  return event.market || "Marché non défini";
+  return marketLabel(event, "Marché non défini");
 }
 
 // Obtenir le nom du match avec les logos des équipes
@@ -580,10 +581,8 @@ function getMarketInfo(bet) {
       // Collecter les marchés uniques
       const uniqueMarkets = new Set();
       bet.events.forEach((event) => {
-        if (event.market) {
-          uniqueMarkets.add(event.market);
-        } else if (event.type) {
-          uniqueMarkets.add(event.type);
+        if (event.market || event.type) {
+          uniqueMarkets.add(marketLabel(event));
         }
       });
 
@@ -600,10 +599,8 @@ function getMarketInfo(bet) {
 
     // Si un seul événement
     const event = bet.events[0];
-    if (event.market) {
-      return event.market;
-    } else if (event.type) {
-      return event.type;
+    if (event.market || event.type) {
+      return marketLabel(event);
     }
   }
   // Fallback vers bet_code si event.market n'est pas disponible
@@ -877,11 +874,7 @@ async function resolvePending() {
                               <div
                                 class="text-xs text-surface-600 dark:text-surface-400 whitespace-pre-line"
                               >
-                                {{
-                                  bet.events[0].market ||
-                                  bet.events[0].type ||
-                                  "Marché non spécifié"
-                                }}
+                                {{ marketLabel(bet.events[0]) }}
                               </div>
                             </div>
                           </div>
@@ -1010,11 +1003,7 @@ async function resolvePending() {
                                 <div
                                   class="text-xs text-surface-600 dark:text-surface-400 whitespace-pre-line"
                                 >
-                                  {{
-                                    event.market ||
-                                    event.type ||
-                                    "Marché non spécifié"
-                                  }}
+                                  {{ marketLabel(event) }}
                                 </div>
                               </div>
                               <div v-if="event.odd" class="flex justify-end">
