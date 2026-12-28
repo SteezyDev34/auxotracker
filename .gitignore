@@ -6,3 +6,7 @@ backend/script/logs/tennis_cache_sync_local*.log
 COMPTE-RENDU-IA.md
 docker/caddy-root.crt
 backend/script/logs/import_window_*
+
+# Fichiers de verrou / marqueurs d'exécution et métadonnées macOS
+backend/.locks/
+.DS_Store
