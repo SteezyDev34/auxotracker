@@ -118,6 +118,9 @@ Route::get('/matches/tennis/link', [MatchController::class, 'findTennisLink']);
 // GET /api/matches/today?date=YYYY-MM-DD&sport_id=2
 Route::get('/matches/today', [MatchController::class, 'today']);
 
+// Analyse des props joueurs d'un match NBA
+Route::get('/matches/{eventId}/nba-props', [\App\Http\Controllers\NbaPropsController::class, 'show'])->whereNumber('eventId');
+
 // Routes protégées (commentées temporairement pour le dev)
 /*
 Route::middleware('auth:sanctum')->group(function () {

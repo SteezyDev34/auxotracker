@@ -1,6 +1,7 @@
 <script setup>
 import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue';
 import MatchService from '@/service/MatchService';
+import NbaProps from '@/components/tools/NbaProps.vue';
 import DatePicker from 'primevue/datepicker';
 import Select from 'primevue/select';
 import Button from 'primevue/button';
@@ -60,6 +61,10 @@ function toggleStatHelp(event, key) {
 
 const apiBaseUrl = import.meta.env.VITE_API_BASE_URL;
 const PER_PAGE = 50;
+
+// Matchs NBA : analyse des joueurs dépliée sous la ligne du match.
+const NBA = 132;
+const openProps = ref(null);
 
 const matches = ref([]);
 const loading = ref(false);       // premier chargement (page 1)
@@ -440,8 +445,8 @@ onMounted(load);
 
                 <!-- Liste des matchs -->
                 <div class="divide-y divide-surface-100 dark:divide-surface-800">
-                    <a v-for="match in group.matches" :key="match.id"
-                       :href="sofascoreLink(match)"
+                    <template v-for="match in group.matches" :key="match.id">
+                    <a :href="sofascoreLink(match)"
                        :target="sofascoreLink(match) ? '_blank' : null"
                        :class="['flex items-center gap-4 px-4 py-3 transition-colors',
                                 sofascoreLink(match) ? 'hover:bg-surface-50 dark:hover:bg-surface-800/50 cursor-pointer' : 'cursor-default']">
@@ -528,12 +533,22 @@ onMounted(load);
                             </span>
                         </div>
 
+                        <!-- Props joueurs (NBA) -->
+                        <button v-if="Number(match.league_sofascore_id) === NBA" type="button"
+                                class="shrink-0 text-xs font-semibold px-2 py-1 rounded bg-primary-100 text-primary-700 dark:bg-primary-900/40 dark:text-primary-300 hover:opacity-80"
+                                :aria-expanded="openProps === match.event_id"
+                                @click.prevent.stop="openProps = openProps === match.event_id ? null : match.event_id">
+                            Props <i :class="['pi text-[10px] ml-1', openProps === match.event_id ? 'pi-chevron-up' : 'pi-chevron-down']"></i>
+                        </button>
+
                         <!-- Lien Sofascore -->
                         <div class="shrink-0 ml-auto">
                             <i v-if="sofascoreLink(match)"
                                class="pi pi-external-link text-xs text-surface-400 hover:text-primary-500"></i>
                         </div>
                     </a>
+                    <NbaProps v-if="openProps === match.event_id" :event-id="Number(match.event_id)" />
+                    </template>
                 </div>
             </div>
 

@@ -8,6 +8,10 @@ const MatchService = {
         if (sort) params.sort = sort;
         if (valueBetsOnly) params.value_bets = 1;
         return ApiService.get('/matches/today', { params });
+    },
+
+    async getNbaProps(eventId) {
+        return ApiService.get(`/matches/${eventId}/nba-props`);
     }
 };
 
