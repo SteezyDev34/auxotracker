@@ -32,6 +32,12 @@ class Tipster extends Model
         'is_active' => 'boolean',
     ];
 
+    /** Tout nouveau tipster suit le rattrapage progressif des pertes (LossRecoveryService). */
+    protected static function booted(): void
+    {
+        static::creating(fn (Tipster $tipster) => $tipster->recovery_since ??= now()->toDateString());
+    }
+
     /**
      * Relation avec l'utilisateur propriétaire du tipster.
      *
