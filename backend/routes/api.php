@@ -120,6 +120,7 @@ Route::get('/matches/today', [MatchController::class, 'today']);
 
 // Analyse des props joueurs d'un match NBA
 Route::get('/matches/{eventId}/nba-props', [\App\Http\Controllers\NbaPropsController::class, 'show'])->whereNumber('eventId');
+Route::get('/nba/picks', [\App\Http\Controllers\NbaPropsController::class, 'picks']);
 
 // Routes protégées (commentées temporairement pour le dev)
 /*

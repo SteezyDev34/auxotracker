@@ -12,6 +12,10 @@ const MatchService = {
 
     async getNbaProps(eventId) {
         return ApiService.get(`/matches/${eventId}/nba-props`);
+    },
+
+    async getNbaPicks(date) {
+        return ApiService.get('/nba/picks', { params: { date } });
     }
 };
 

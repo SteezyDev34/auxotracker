@@ -2,6 +2,7 @@
 import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue';
 import MatchService from '@/service/MatchService';
 import NbaProps from '@/components/tools/NbaProps.vue';
+import NbaPicks from '@/components/tools/NbaPicks.vue';
 import DatePicker from 'primevue/datepicker';
 import Select from 'primevue/select';
 import Button from 'primevue/button';
@@ -389,6 +390,9 @@ onMounted(load);
                 </p>
             </div>
         </Popover>
+
+        <!-- Meilleurs props NBA (basket ou tous les sports) -->
+        <NbaPicks v-if="[null, undefined, 4].includes(selectedSport?.value)" :date="dateStr()" />
 
         <!-- Chargement initial : skeleton imitant la mise en page réelle -->
         <div v-if="loading" class="flex flex-col gap-4">
