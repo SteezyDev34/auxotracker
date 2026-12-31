@@ -10,6 +10,9 @@ use Laravel\Sanctum\PersonalAccessToken;
 
 class AuthController extends Controller
 {
+    /** Appareils connectés en même temps au maximum : au-delà, le moins récemment utilisé est déconnecté. */
+    private const MAX_SESSIONS = 5;
+
     /**
      * Connexion de l'utilisateur et génération du token d'authentification
      */
@@ -26,11 +29,12 @@ class AuthController extends Controller
             /** @var \App\Models\User $user */
             $user = Auth::user();
             
-            // Supprimer les anciens tokens
-            $user->tokens()->delete();
-            
-            // Créer un nouveau token
+            // Créer un nouveau token sans déconnecter les autres appareils
             $token = $user->createToken('auth-token')->plainTextToken;
+
+            $keep = $user->tokens()->orderByRaw('COALESCE(last_used_at, created_at) DESC')
+                ->orderByDesc('id')->limit(self::MAX_SESSIONS)->pluck('id');
+            $user->tokens()->whereNotIn('id', $keep)->delete();
             
             return response()->json([
                 'success' => true,

@@ -1,6 +1,7 @@
 import { createApp } from 'vue';
 import App from './App.vue';
 import router from './router';
+import { watchSession } from './service/session';
 
 import Aura from '@primevue/themes/aura';
 import Lara from '@primevue/themes/lara';
@@ -11,6 +12,8 @@ import { $t, updatePreset, updateSurfacePalette } from '@primevue/themes';
 
 import './assets/styles.scss';
 import './assets/tailwind.css';
+
+watchSession();
 
 const app = createApp(App);
 

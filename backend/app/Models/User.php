@@ -70,6 +70,16 @@ class User extends Authenticatable
         'updated_at' => 'datetime'
     ];
 
+    /** Un changement de mot de passe déconnecte tous les appareils. */
+    protected static function booted(): void
+    {
+        static::updated(function (User $user) {
+            if ($user->wasChanged('password')) {
+                $user->tokens()->delete();
+            }
+        });
+    }
+
     /**
      * Retourne l'URL de l'avatar de l'utilisateur.
      *

@@ -3,6 +3,7 @@ import { useRouter } from "vue-router";
 import FloatingConfigurator from "@/components/FloatingConfigurator.vue";
 import { ref } from "vue";
 import axios from "axios";
+import { takeSessionNotice } from "@/service/session";
 import InputText from "primevue/inputtext";
 import Password from "primevue/password";
 import Checkbox from "primevue/checkbox";
@@ -13,7 +14,7 @@ const email = ref("");
 const password = ref("");
 const checked = ref(false);
 const loading = ref(false);
-const errorMessage = ref("");
+const errorMessage = ref(takeSessionNotice());
 
 // Pré-remplir l'email si "Se souvenir de moi" était coché lors d'une session précédente
 const savedEmail = localStorage.getItem("remembered_email");

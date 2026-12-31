@@ -3,6 +3,7 @@
  */
 import { ref, computed } from "vue";
 import { UserService } from "@/service/UserService.js";
+import { closeServerSession } from "@/service/session";
 
 const user = ref(null);
 const isLoading = ref(false);
@@ -164,6 +165,7 @@ export const useAuth = () => {
    * Déconnecte l'utilisateur
    */
   const logout = () => {
+    closeServerSession();
     localStorage.removeItem("token");
     user.value = null;
     window.location.href = "/auth/login";
