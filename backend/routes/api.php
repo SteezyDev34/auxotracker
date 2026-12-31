@@ -120,6 +120,11 @@ Route::get('/matches/today', [MatchController::class, 'today']);
 
 // Analyse des props joueurs d'un match NBA
 Route::get('/matches/{eventId}/nba-props', [\App\Http\Controllers\NbaPropsController::class, 'show'])->whereNumber('eventId');
+// Lecture immédiate des cotes Stake : pilote le Chrome de l'administrateur, donc réservée aux admins
+Route::middleware(['auth:sanctum', 'role:admin,superadmin'])->group(function () {
+    Route::post('/matches/{eventId}/nba-odds', [\App\Http\Controllers\NbaPropsController::class, 'requestOdds'])->whereNumber('eventId');
+    Route::get('/matches/{eventId}/nba-odds', [\App\Http\Controllers\NbaPropsController::class, 'oddsStatus'])->whereNumber('eventId');
+});
 Route::get('/nba/picks', [\App\Http\Controllers\NbaPropsController::class, 'picks']);
 
 // Routes protégées (commentées temporairement pour le dev)

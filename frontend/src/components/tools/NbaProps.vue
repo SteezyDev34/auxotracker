@@ -1,11 +1,14 @@
 <script setup>
 // Analyse des props joueurs d'un match NBA (calculée par NbaPropsService côté API).
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, onUnmounted, ref } from 'vue';
 import MatchService from '@/service/MatchService';
+import { useAuth } from '@/composables/useAuth';
 import Select from 'primevue/select';
 import InputNumber from 'primevue/inputnumber';
 
 const props = defineProps({ eventId: { type: Number, required: true } });
+const emit = defineEmits(['odds-updated']);
+const { isAdmin } = useAuth();
 
 const STATS = [
     { value: 'points', label: 'Points' },
@@ -31,8 +34,41 @@ onMounted(async () => {
         data.value = await MatchService.getNbaProps(props.eventId);
     } catch {
         error.value = "Impossible de charger l'analyse des joueurs.";
+        return;
     }
+    if (isAdmin.value) refreshOdds();
 });
+
+// Lecture des cotes Stake à la demande : le Mac les lit et les renvoie en quelques secondes.
+const reading = ref(false);
+const oddsMessage = ref('');
+const canRefresh = ref(false);
+let closed = false;
+onUnmounted(() => (closed = true));
+
+async function refreshOdds(force = false) {
+    reading.value = true;
+    oddsMessage.value = '';
+    try {
+        let state = await MatchService.requestNbaOdds(props.eventId, force);
+        canRefresh.value = state.status !== 'closed';
+        const waited = state.status === 'pending';
+        while (state.status === 'pending' && !closed) {
+            await new Promise((resolve) => setTimeout(resolve, 2000));
+            state = await MatchService.getNbaOddsStatus(props.eventId);
+        }
+        if (closed) return;
+        if (state.status === 'failed') oddsMessage.value = state.message;
+        else if (state.status === 'done' && waited) {
+            data.value = await MatchService.getNbaProps(props.eventId);
+            emit('odds-updated');
+        }
+    } catch {
+        oddsMessage.value = "Impossible de lire les cotes pour l'instant.";
+    } finally {
+        reading.value = false;
+    }
+}
 
 const teams = computed(() => (data.value ? [data.value.teams.home, data.value.teams.away] : []));
 const empty = computed(() => teams.value.every((t) => !t.players.length));
@@ -146,12 +182,17 @@ function overReasons(player, team, statKey, line) {
 
         <template v-else>
             <section class="flex flex-col gap-3" aria-label="Paris conseillés">
-                <h3 class="font-semibold text-base m-0">🎯 Paris conseillés<template v-if="advised.length"> ({{ advised.length }})</template></h3>
+                <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
+                    <h3 class="font-semibold text-base m-0">🎯 Paris conseillés<template v-if="advised.length"> ({{ advised.length }})</template></h3>
+                    <span v-if="reading" class="text-sm text-surface-500" role="status"><i class="pi pi-spin pi-spinner mr-2"></i>Lecture des cotes sur Stake...</span>
+                    <button v-else-if="canRefresh" type="button" class="text-sm font-medium text-primary-600 dark:text-primary-400" @click="refreshOdds(true)">
+                        <i class="pi pi-refresh text-xs mr-1"></i>Actualiser les cotes
+                    </button>
+                </div>
+                <p v-if="oddsMessage" class="text-sm m-0 text-orange-700 dark:text-orange-300">{{ oddsMessage }}</p>
 
-                <p v-if="!linesAt" class="text-sm m-0">
-                    Aucun conseil pour ce match : les cotes Stake n'ont pas été relevées.
-                    <span class="text-surface-500">Relevés chaque jour à 19 h et 23 h 30, pour les matchs de la nuit.</span>
-                </p>
+                <p v-if="!linesAt && reading" class="text-sm m-0 text-surface-500">Les conseils s'affichent dès que les cotes sont lues.</p>
+                <p v-else-if="!linesAt" class="text-sm m-0">Aucun conseil pour ce match : les cotes Stake n'ont pas été relevées.</p>
                 <p v-else-if="!advised.length" class="text-sm m-0">
                     Rien à jouer sur ce match : aucune cote n'est assez intéressante par rapport aux chiffres.
                 </p>

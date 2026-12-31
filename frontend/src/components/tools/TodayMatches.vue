@@ -66,6 +66,7 @@ const PER_PAGE = 50;
 // Matchs NBA : analyse des joueurs dépliée sous la ligne du match.
 const NBA = 132;
 const openProps = ref(null);
+const picksVersion = ref(0); // recharge les meilleurs props après une lecture des cotes
 
 const matches = ref([]);
 const loading = ref(false);       // premier chargement (page 1)
@@ -392,7 +393,7 @@ onMounted(load);
         </Popover>
 
         <!-- Meilleurs props NBA (basket ou tous les sports) -->
-        <NbaPicks v-if="[null, undefined, 4].includes(selectedSport?.value)" :date="dateStr()" />
+        <NbaPicks v-if="[null, undefined, 4].includes(selectedSport?.value)" :key="picksVersion" :date="dateStr()" />
 
         <!-- Chargement initial : skeleton imitant la mise en page réelle -->
         <div v-if="loading" class="flex flex-col gap-4">
@@ -551,7 +552,7 @@ onMounted(load);
                                class="pi pi-external-link text-xs text-surface-400 hover:text-primary-500"></i>
                         </div>
                     </a>
-                    <NbaProps v-if="openProps === match.event_id" :event-id="Number(match.event_id)" />
+                    <NbaProps v-if="openProps === match.event_id" :event-id="Number(match.event_id)" @odds-updated="picksVersion++" />
                     </template>
                 </div>
             </div>

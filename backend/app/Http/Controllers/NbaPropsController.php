@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Services\NbaOddsRequests;
 use App\Services\NbaPropsService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -21,6 +22,19 @@ class NbaPropsController extends Controller
         return $props
             ? response()->json(['success' => true] + $props)
             : response()->json(['success' => false, 'message' => 'Match introuvable.'], 404);
+    }
+
+    /** POST /api/matches/{eventId}/nba-odds : lire les cotes Stake maintenant (admin) */
+    public function requestOdds(int $eventId, Request $request, NbaOddsRequests $requests): JsonResponse
+    {
+        // À l'ouverture, des cotes récentes suffisent ; le bouton les relit.
+        return response()->json($requests->request($eventId, $request->boolean('force') ? 20 : 300));
+    }
+
+    /** GET /api/matches/{eventId}/nba-odds : où en est la lecture demandée */
+    public function oddsStatus(int $eventId, NbaOddsRequests $requests): JsonResponse
+    {
+        return response()->json($requests->status($eventId));
     }
 
     /** GET /api/nba/picks?date=AAAA-MM-JJ */

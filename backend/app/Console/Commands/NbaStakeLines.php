@@ -2,6 +2,7 @@
 
 namespace App\Console\Commands;
 
+use App\Services\NbaOddsRequests;
 use App\Services\NbaPropsService;
 use Illuminate\Console\Command;
 use Illuminate\Support\Carbon;
@@ -15,42 +16,27 @@ use Illuminate\Support\Str;
  */
 class NbaStakeLines extends Command
 {
-    protected $signature = 'nba:stake-lines {--games : Lister les matchs à relever}';
+    protected $signature = 'nba:stake-lines {--games : Lister les matchs à relever} {--failed= : Match dont la lecture a échoué (raison sur l\'entrée standard)}';
 
     protected $description = 'Lignes et cotes Stake des props joueurs NBA';
 
-    public function handle(NbaPropsService $service): int
+    public function handle(NbaPropsService $service, NbaOddsRequests $requests): int
     {
-        return $this->option('games') ? $this->games() : $this->store($service);
+        if ($this->option('games')) {
+            $this->line($requests->upcoming()->toJson());
+
+            return self::SUCCESS;
+        }
+        if ($event = $this->option('failed')) {
+            $requests->fail((int) $event, trim(stream_get_contents(STDIN)));
+
+            return self::SUCCESS;
+        }
+
+        return $this->store($service, $requests);
     }
 
-    private function games(): int
-    {
-        // matches garde l'heure de Paris.
-        $now = now('Europe/Paris');
-        $games = DB::table('matches as m')
-            ->join('teams as h', 'h.sofascore_id', '=', 'm.team_1_sofascore_id')
-            ->join('teams as a', 'a.sofascore_id', '=', 'm.team_2_sofascore_id')
-            ->where('m.tournament_sofascore_id', NbaStats::TOURNAMENT)
-            ->whereBetween('m.match_start_date', [$now->toDateString(), $now->copy()->addDay()->toDateString()])
-            ->where(fn ($q) => $q->whereNull('m.status')->orWhereNotIn('m.status', ['postponed', 'canceled', 'moved']))
-            ->get(['m.event_id', 'h.name as home', 'a.name as away', 'm.match_start_date', 'm.match_start_time'])
-            ->unique('event_id')
-            ->map(fn ($m) => [
-                'event_id' => (int) $m->event_id,
-                'home' => $m->home,
-                'away' => $m->away,
-                'start' => Carbon::parse("{$m->match_start_date} {$m->match_start_time}", 'Europe/Paris')->timestamp,
-            ])
-            ->filter(fn ($m) => $m['start'] > $now->timestamp && $m['start'] < $now->timestamp + 24 * 3600)
-            ->sortBy('start')->values();
-
-        $this->line($games->toJson());
-
-        return self::SUCCESS;
-    }
-
-    private function store(NbaPropsService $service): int
+    private function store(NbaPropsService $service, NbaOddsRequests $requests): int
     {
         $data = json_decode(stream_get_contents(STDIN), true);
         if (!is_array($data)) {
@@ -61,6 +47,7 @@ class NbaStakeLines extends Command
 
         foreach ($data as $capture) {
             $this->info(DB::transaction(fn () => $this->storeCapture($capture, $service)));
+            $requests->done((int) $capture['event_id']);
         }
 
         return self::SUCCESS;

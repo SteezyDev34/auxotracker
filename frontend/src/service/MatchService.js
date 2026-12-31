@@ -14,6 +14,15 @@ const MatchService = {
         return ApiService.get(`/matches/${eventId}/nba-props`);
     },
 
+    /** Demande au Mac de lire les cotes Stake maintenant (force : même si elles sont récentes). */
+    async requestNbaOdds(eventId, force = false) {
+        return ApiService.post(`/matches/${eventId}/nba-odds`, { force });
+    },
+
+    async getNbaOddsStatus(eventId) {
+        return ApiService.get(`/matches/${eventId}/nba-odds`);
+    },
+
     async getNbaPicks(date) {
         return ApiService.get('/nba/picks', { params: { date } });
     }
