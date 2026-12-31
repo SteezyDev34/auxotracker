@@ -8,6 +8,7 @@ Ce fichier remplace la mémoire locale de Claude. Il est versionné pour servir 
 - Toujours répondre en français. Le code et les noms techniques restent tels quels.
 - Ne jamais committer de secrets ni de données personnelles.
 - Les analyses de tipsters (textes et transcriptions pour le futur « tipster IA ») ne vont jamais dans ce dépôt. Elles vont dans le projet séparé `tipster-ia` : un JSON par analyse dans `analyses/`, et la synthèse dans `INFOS_A_CHERCHER.md`.
+- Extensions Chrome (Martingale et Sofascore Fetch Bridge) : augmenter `version` dans `manifest.json` à chaque modification, et donner le numéro attendu à l'utilisateur. C'est son seul moyen de vérifier que le rechargement a pris.
 
 ## Projet sur un disque exFAT
 
