@@ -10,11 +10,12 @@ feuilles des matchs joués pas encore en prod, et les absents des matchs à veni
 import argparse
 import fcntl
 import json
+import os
 import sys
 import time
 from datetime import datetime
 
-from check_bet_results import API, BLOCK_FILE, ROOT, Blocked, Fetcher, blocked_until, remote
+from check_bet_results import API, BLOCK_FILE, ROOT, Blocked, Fetcher, blocked_until, port_busy, remote
 
 TOURNAMENT = 132
 SEASON_START = datetime(2026, 10, 15).timestamp()
@@ -31,6 +32,30 @@ def batches(items):
 
 def side(event, name):
     return (event.get(name) or {}).get("id")
+
+
+def import_running():
+    try:
+        os.kill(int((ROOT / ".locks" / "import_window.pid").read_text()), 0)
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+class SharedFetcher(Fetcher):
+    """Ne prend jamais l'extension pendant un import : entre deux sports il la
+    libère un instant, et la garder ferait échouer le sport suivant."""
+
+    def get(self, urls):
+        if self.bridge is not None and import_running():
+            self.close()
+            self.bridge = None
+        end = time.time() + 900
+        while self.bridge is None and import_running() and not port_busy():
+            if time.time() > end:
+                return {}  # l'import ne lit plus rien (envoi en cours) : au prochain run
+            time.sleep(3)
+        return super().get(urls)
 
 
 def main():
@@ -50,7 +75,7 @@ def main():
 
     state = json.loads(remote("nba:stats --status").strip().splitlines()[-1])
     stored = set(state["stored"])
-    f, events, sent = Fetcher(), {}, 0
+    f, events, sent = SharedFetcher(), {}, 0
     try:
         def get(urls):
             out = {}
